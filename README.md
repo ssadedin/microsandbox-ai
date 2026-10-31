@@ -277,6 +277,11 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
   the project's script needs no approval even though the agent could change
   it in a commit. The agent is asked to suggest additions to it when it
   installs something a new sandbox would also need.
+- In a linked worktree (see "Worktrees"), `.msb-agent/worktree-init.sh`
+  from the worktree then runs the same way, but once per worktree: use it
+  for what each new checkout needs (installing dependencies, generated
+  files, local config). Files that are not committed can't be copied from
+  the main checkout, which the sandbox can't see.
 
 ## Behind a TLS-intercepting network
 

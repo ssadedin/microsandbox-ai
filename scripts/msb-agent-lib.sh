@@ -839,19 +839,29 @@ _msb_agent_extra_mounts() {
 # from the main one don't rerun it. They only ever run inside the VM,
 # with no more access than the agent has, so they need no approval.
 # A failure stops the launch, and the next launch retries.
+#
+# In a linked worktree, <checkout>/.msb-agent/worktree-init.sh then
+# runs the same way, but once per worktree rather than per content.
 # ----------------------------------------------------------------
 _msb_agent_run_setup() {
     local kind file hash
 
-    for kind in personal project; do
-        if [[ "$kind" == personal ]]; then
-            file="$_MSB_AGENT_CONFIG_DIR/setup.sh"
-        else
-            file="$dir/.msb-agent/setup.sh"
-        fi
+    for kind in personal project worktree; do
+        case "$kind" in
+            personal) file="$_MSB_AGENT_CONFIG_DIR/setup.sh" ;;
+            project) file="$dir/.msb-agent/setup.sh" ;;
+            worktree)
+                (( linked_worktree )) || continue
+                file="$dir/.msb-agent/worktree-init.sh"
+                ;;
+        esac
         [[ -f "$file" ]] || continue
 
-        hash="$(_msb_agent_sha256 < "$file")"
+        if [[ "$kind" == worktree ]]; then
+            hash="$(printf '%s:%s' "$git_dir" "$(_msb_agent_inode "$git_dir")" | _msb_agent_sha256)"
+        else
+            hash="$(_msb_agent_sha256 < "$file")"
+        fi
 
         msb exec -q --user "$guest_user" \
             --env "HOME=$guest_home" --env "USER=$guest_user" \
