@@ -503,6 +503,51 @@ def tidy(r, quiet=False):
 
 
 # ----------------------------------------------------------------
+# working set (for --worktree, before any branch exists)
+# ----------------------------------------------------------------
+
+class _NoInstance:
+    def project_from_remote(self, url):
+        raise BridgeError("no GitLab instance configured")
+
+
+def working_set(args):
+    """Print the paths of the checkout's initialised submodules in its
+    working_set, outermost first. Returns 3 if it has no working_set.
+
+    Only the local config and checkout are read: no token, no network.
+    """
+    cfg = load_config(args.config)
+    rc, out, _ = git(["config", "--file", os.path.join(args.git_common, "config"),
+                      "--get", "remote.origin.url"])
+    remote = out.strip() if not rc else ""
+    root_cfg = repo_config(cfg, args.repo)
+
+    inst, remote_project = _NoInstance(), None
+    try:
+        inst_key = root_cfg.get("instance") or (
+            find_instance(cfg, parse_remote(remote)[0]) if remote else None)
+        if inst_key:
+            inst = Instance(cfg, inst_key, with_token=False)
+            if remote:
+                remote_project = inst.project_from_remote(remote)
+    except BridgeError:
+        pass
+    if not root_cfg:
+        root_cfg = project_config(cfg, remote_project)
+
+    patterns = list(root_cfg.get("working_set") or [])
+    if not patterns:
+        return 3
+    repos = discover(args.repo, args.git_dir, args.git_common, remote, inst,
+                     root_cfg.get("project") or remote_project, root_cfg)
+    for r in repos[1:]:
+        if r["gitdir"] and in_working_set(r, patterns):
+            print(r["path"])
+    return 0
+
+
+# ----------------------------------------------------------------
 # prepare
 # ----------------------------------------------------------------
 
