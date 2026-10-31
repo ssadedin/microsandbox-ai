@@ -898,6 +898,273 @@ _msb_agent_host_timezone() {
 }
 
 # ----------------------------------------------------------------
+# Worktrees (--worktree NAME). A worktree of the checkout is made at
+# <checkout>/.worktrees/NAME as `git worktree add` would, and each
+# submodule initialised in the checkout gets a worktree of its own at
+# the same place inside it, detached at the commit the superproject
+# records (as `git submodule update` would), sharing the checkout's
+# objects. Nested submodules follow. The GitLab preparation then
+# branches the working_set ones as usual.
+#
+# Every worktree is locked: in the sandbox git sees it at /workspace,
+# not at its host path, and would otherwise prune its metadata (git
+# worktree prune, or gc) as if it had been deleted.
+#
+# The .git directories here are writable by agents in other
+# sandboxes, so git runs with hooks and fsmonitor disabled, and a
+# repo whose own config has settings that run commands is refused.
+# ----------------------------------------------------------------
+
+_msb_agent_wt_git() {
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+
+# Print repo-local settings of REPO that would run commands when git
+# checks out or inspects it (cf. audit_config in gitlab_common.py).
+_msb_agent_wt_audit() {
+    local repo="$1" git_dir git_common f
+
+    git_dir="$(git -C "$repo" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+    git_common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+
+    for f in "$git_common/config" "$git_dir/config" "$git_dir/config.worktree"; do
+        [[ -f "$f" ]] || continue
+        git config --file "$f" --list --name-only 2>/dev/null
+    done | tr 'A-Z' 'a-z' | grep -E \
+        '^(filter\..*\.(clean|smudge|process)|core\.(sshcommand|gitproxy|editor|pager|askpass|alternaterefscommand)|diff\..*\.(command|textconv)|merge\..*\.(driver|recursive)|credential\..*|include\.path|includeif\..*|sequence\.editor|pager\..*|gpg\..*program)$' \
+    | sort -u
+}
+
+# Fail (with a message) if REPO's config has such settings.
+_msb_agent_wt_check_config() {
+    local bad
+    bad="$(_msb_agent_wt_audit "$1")"
+    [[ -z "$bad" ]] && return 0
+    echo "error: $1 has git config settings that run commands ($(echo $bad)); check them" >&2
+    return 1
+}
+
+# Print the main checkout of the repository in the current directory
+# (also when run from one of its linked worktrees).
+_msb_agent_wt_primary() {
+    local top primary
+
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+        echo "error: --worktree needs to be run in a git checkout" >&2
+        return 1
+    }
+    if [[ -n "$(git -C "$top" rev-parse --show-superproject-working-tree 2>/dev/null)" ]]; then
+        echo "error: run --worktree from the top-level checkout, not a submodule" >&2
+        return 1
+    fi
+
+    primary="$(git -C "$top" worktree list --porcelain | sed -n 's/^worktree //p' | head -1)"
+    [[ -n "$primary" && -d "$primary" ]] || {
+        echo "error: cannot find the main checkout of $top" >&2
+        return 1
+    }
+    (cd "$primary" && pwd -P)
+}
+
+_msb_agent_wt_valid_name() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$1" != *.lock ]] || {
+        echo "error: worktree name '$1' must be letters, digits, '.', '_' or '-'" >&2
+        return 1
+    }
+}
+
+# True if WORKTREE is a checkout of the same repository as REPO.
+_msb_agent_wt_same_repo() {
+    local a b
+    a="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    b="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    [[ "$(cd "$a" && pwd -P)" == "$(cd "$b" && pwd -P)" ]]
+}
+
+# Create (or reuse) the worktree of TOP named NAME on BRANCH, from FROM
+# (default HEAD) if BRANCH is new, and the submodule worktrees in it.
+# Like git worktree add, FROM is resolved in the current directory.
+_msb_agent_wt_create() {
+    local top="$1" wt_name="$2" branch="$3" from="$4"
+    local wt="$top/.worktrees/$wt_name" exclude
+
+    git check-ref-format --branch "$branch" >/dev/null 2>&1 || {
+        echo "error: '$branch' is not a valid branch name" >&2
+        return 1
+    }
+
+    _msb_agent_wt_check_config "$top" || return 1
+
+    exclude="$(git -C "$top" rev-parse --path-format=absolute --git-path info/exclude)" || return 1
+    if ! grep -qxF "/.worktrees/" "$exclude" 2>/dev/null; then
+        mkdir -p "$(dirname "$exclude")" \
+        && printf '/.worktrees/\n' >> "$exclude" \
+        && echo "Excluded /.worktrees/ from git (in $exclude)"
+    fi
+
+    if [[ -L "$wt" || -L "$top/.worktrees" ]]; then
+        echo "error: $wt is a symlink" >&2
+        return 1
+    elif [[ -e "$wt" ]]; then
+        _msb_agent_wt_same_repo "$wt" "$top" && \
+            [[ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" == "$wt" ]] || {
+            echo "error: $wt exists but is not a worktree of $top" >&2
+            return 1
+        }
+        if [[ -n "$from" ]]; then
+            echo "error: worktree $wt_name already exists; --worktree-from only applies when creating one" >&2
+            return 1
+        fi
+        echo "Using existing worktree: $wt"
+    elif git -C "$top" show-ref --verify --quiet "refs/heads/$branch"; then
+        if [[ -n "$from" ]]; then
+            echo "error: branch $branch already exists; drop --worktree-from to check it out" >&2
+            return 1
+        fi
+        _msb_agent_wt_git worktree add --lock "$wt" "$branch" || return 1
+    else
+        _msb_agent_wt_git worktree add --lock -b "$branch" "$wt" "${from:-HEAD}" || return 1
+    fi
+
+    _msb_agent_wt_submodules "$top" "$wt" 1
+}
+
+# Print "SRC<TAB>DST" for the submodules of PARENT_WT (a worktree of
+# PARENT_SRC) that are initialised in PARENT_SRC, outermost first.
+_msb_agent_wt_submodule_paths() {
+    local parent_src="$1" parent_wt="$2" key rel
+
+    [[ -f "$parent_wt/.gitmodules" && ! -L "$parent_wt/.gitmodules" ]] || return 0
+
+    while read -r key rel; do
+        case "/$rel/" in
+            *//*|*/./*|*/../*|*/.git/*)
+                echo "warning: skipping submodule with odd path '$rel'" >&2
+                continue
+                ;;
+        esac
+        [[ "$(git -C "$parent_wt" ls-tree HEAD -- "$rel" 2>/dev/null)" == 160000\ * ]] || continue
+        [[ -e "$parent_src/$rel/.git" ]] || continue    # not initialised in the checkout
+        printf '%s\t%s\n' "$parent_src/$rel" "$parent_wt/$rel"
+    done < <(git config --file "$parent_wt/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null)
+}
+
+_msb_agent_wt_submodules() {
+    local parent_src="$1" parent_wt="$2" depth="$3" src dst rel recorded
+    local -a pairs=()
+
+    (( depth > 8 )) && return 0
+    while IFS= read -r rel; do
+        pairs+=( "$rel" )
+    done < <(_msb_agent_wt_submodule_paths "$parent_src" "$parent_wt")
+
+    for rel in ${pairs[@]+"${pairs[@]}"}; do
+        IFS=$'\t' read -r src dst <<< "$rel"
+
+        if [[ ! -e "$dst/.git" ]]; then
+            recorded="$(git -C "$parent_wt" rev-parse -q --verify "HEAD:${dst#"$parent_wt"/}" 2>/dev/null)" || continue
+
+            if [[ -n "$(_msb_agent_wt_audit "$src")" ]]; then
+                echo "warning: $src has git config settings that run commands; left ${dst#"$top"/} empty" >&2
+                continue
+            fi
+            if ! git -C "$src" cat-file -e "$recorded^{commit}" 2>/dev/null; then
+                {
+                    echo "warning: ${dst#"$top"/}: commit ${recorded:0:10} is not in $src"
+                    echo "         (fetch it there and relaunch); left empty"
+                } >&2
+                continue
+            fi
+            _msb_agent_wt_git -C "$src" worktree add -q --lock --detach "$dst" "$recorded" || {
+                echo "warning: could not create submodule worktree ${dst#"$top"/}; left empty" >&2
+                continue
+            }
+            echo "Submodule worktree: ${dst#"$top"/} (detached at ${recorded:0:10})"
+        elif ! _msb_agent_wt_same_repo "$dst" "$src"; then
+            echo "warning: ${dst#"$top"/} is not a worktree of $src; leaving it as it is" >&2
+            continue
+        fi
+
+        _msb_agent_wt_submodules "$src" "$dst" $(( depth + 1 )) || return 1
+    done
+}
+
+# Print "SRC<TAB>DST" for every submodule worktree under WT (a
+# worktree of TOP), outermost first.
+_msb_agent_wt_list() {
+    local parent_src="$1" parent_wt="$2" depth="${3:-1}" src dst line
+
+    (( depth > 8 )) && return 0
+    while IFS=$'\t' read -r src dst; do
+        [[ -f "$dst/.git" ]] && _msb_agent_wt_same_repo "$dst" "$src" || continue
+        printf '%s\t%s\n' "$src" "$dst"
+        _msb_agent_wt_list "$src" "$dst" $(( depth + 1 ))
+    done < <(_msb_agent_wt_submodule_paths "$parent_src" "$parent_wt")
+}
+
+# Remove worktree NAME of TOP and its submodule worktrees, if all are
+# clean (git's own rule for git worktree remove); branches are kept.
+_msb_agent_wt_remove() {
+    local top="$1" wt_name="$2" sandbox="$3"
+    local wt="$top/.worktrees/$wt_name" src dst i answer branch
+    local -a pairs=() dirty=()
+
+    if [[ -L "$wt" ]] || ! _msb_agent_wt_same_repo "$wt" "$top" || \
+       [[ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" != "$wt" ]]; then
+        echo "error: $wt is not a worktree of $top" >&2
+        return 1
+    fi
+
+    while IFS= read -r src; do
+        pairs+=( "$src" )
+    done < <(_msb_agent_wt_list "$top" "$wt")
+
+    for dst in "$wt" ${pairs[@]+"${pairs[@]#*$'\t'}"}; do
+        _msb_agent_wt_check_config "$dst" || return 1
+        [[ -z "$(_msb_agent_wt_git -C "$dst" status --porcelain --ignore-submodules=all 2>&1)" ]] \
+            || dirty+=( "${dst#"$top"/}" )
+    done
+    if (( ${#dirty[@]} > 0 )); then
+        echo "error: these have changes or untracked files; commit or clean them first:" >&2
+        printf '    %s\n' "${dirty[@]}" >&2
+        return 1
+    fi
+
+    # Innermost first: git won't remove a worktree with submodules in
+    # it. Each leaves the empty directory of an uninitialised submodule,
+    # or its parent would count it as deleted.
+    for (( i = ${#pairs[@]} - 1; i >= 0; i-- )); do
+        IFS=$'\t' read -r src dst <<< "${pairs[i]}"
+        git -C "$src" worktree unlock "$dst" 2>/dev/null
+        _msb_agent_wt_git -C "$src" worktree remove "$dst" || return 1
+        mkdir -p "$dst"
+    done
+
+    branch="$(git -C "$wt" branch --show-current 2>/dev/null)"
+    git -C "$top" worktree unlock "$wt" 2>/dev/null
+    _msb_agent_wt_git -C "$top" worktree remove "$wt" || return 1
+    echo "Removed worktree $wt${branch:+ (branch $branch is kept)}"
+
+    if command -v msb >/dev/null 2>&1 && msb inspect "$sandbox" >/dev/null 2>&1; then
+        answer=""
+        if [[ -t 0 ]]; then
+            read -r -p "Also remove its sandbox $sandbox (installed packages are lost)? [y/N] " answer \
+                || answer=""
+        fi
+        if [[ "$answer" =~ ^[Yy] ]]; then
+            msb rm "$sandbox"
+        else
+            echo "Sandbox $sandbox is kept; remove it with: msb rm $sandbox"
+        fi
+    fi
+}
+
+# The sandbox name for worktree NAME of the checkout TOP.
+_msb_agent_wt_sandbox() {
+    printf '%s%s-wt-%s' "${sandbox_prefix:-}" "$(basename "$1")" "$2"
+}
+
+# ----------------------------------------------------------------
 # Print the deepest directory that contains both absolute paths.
 # ----------------------------------------------------------------
 _msb_agent_common_dir() {
@@ -973,6 +1240,17 @@ msb_agent_run() {
     #   --gitlab-skip-unprepared
     #       Without a terminal, skip repos that need a decision
     #       instead of aborting.
+    #
+    #   --worktree NAME [--worktree-from REV]
+    #       Work in <checkout>/.worktrees/NAME, a worktree on branch
+    #       NAME (or --branch) with its submodules as worktrees too,
+    #       creating it if needed (from REV, default HEAD, if the
+    #       branch is new). See "Worktrees" above.
+    #
+    #   --worktree-remove NAME
+    #       Remove that worktree and its submodule worktrees if they
+    #       are clean (branches are kept), then offer to remove its
+    #       sandbox. Nothing is launched.
     # ------------------------------------------------------------
 
     local screenshots=0
@@ -982,6 +1260,7 @@ msb_agent_run() {
     local gitlab_issue="${MSB_AGENT_GITLAB_ISSUE:-}" gitlab_branch=""
     local gitlab_skip_unprepared="${MSB_AGENT_GITLAB_SKIP_UNPREPARED:-0}"
     local gitlab_state="" gitlab_pid=""
+    local worktree_name="" worktree_from="" worktree_remove=""
     local mcp_file="" mcp_extra="{}"
     local -a passthrough_args gitlab_args
 
@@ -1022,6 +1301,21 @@ msb_agent_run() {
                 gitlab_skip_unprepared=1
                 shift
                 ;;
+            --worktree=*|--worktree-from=*|--worktree-remove=*)
+                set -- "${1%%=*}" "${1#*=}" "${@:2}"
+                ;;
+            --worktree|--worktree-from|--worktree-remove)
+                if (( $# < 2 )); then
+                    echo "error: $1 needs a value" >&2
+                    return 1
+                fi
+                case "$1" in
+                    --worktree) worktree_name="$2" ;;
+                    --worktree-from) worktree_from="$2" ;;
+                    --worktree-remove) worktree_remove="$2" ;;
+                esac
+                shift 2
+                ;;
             --gitlab-issue)
                 if (( $# < 2 )); then
                     echo "error: --gitlab-issue needs an issue (32, group/project#32 or a URL)" >&2
@@ -1042,6 +1336,34 @@ msb_agent_run() {
     done
 
     set -- "${passthrough_args[@]}"
+
+    # ------------------------------------------------------------
+    # Worktrees: remove one and stop, or create/reuse one and run the
+    # rest of the launch in it.
+    # ------------------------------------------------------------
+
+    if [[ -n "$worktree_remove" ]]; then
+        local wt_top
+        _msb_agent_wt_valid_name "$worktree_remove" || return 1
+        wt_top="$(_msb_agent_wt_primary)" || return 1
+        _msb_agent_wt_remove "$wt_top" "$worktree_remove" \
+            "$(_msb_agent_wt_sandbox "$wt_top" "$worktree_remove")"
+        return
+    fi
+
+    if [[ -n "$worktree_from" && -z "$worktree_name" ]]; then
+        echo "error: --worktree-from requires --worktree" >&2
+        return 1
+    fi
+
+    if [[ -n "$worktree_name" ]]; then
+        local wt_top
+        _msb_agent_wt_valid_name "$worktree_name" || return 1
+        wt_top="$(_msb_agent_wt_primary)" || return 1
+        _msb_agent_wt_create "$wt_top" "$worktree_name" \
+            "${gitlab_branch:-$worktree_name}" "$worktree_from" || return 1
+        cd "$wt_top/.worktrees/$worktree_name" || return 1
+    fi
 
     if (( screenshots )); then
         if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -1192,6 +1514,12 @@ msb_agent_run() {
             if [[ -n "$primary" ]]; then
                 primary="$(cd "$primary" && pwd -P)"
                 source_name="${sandbox_prefix:-}$(basename "$primary")"
+
+                # Worktrees in .worktrees are named alike in every
+                # project, so their sandboxes carry the project's name.
+                if [[ "$(dirname "$dir")" == "$primary/.worktrees" ]]; then
+                    name="$(_msb_agent_wt_sandbox "$primary" "$(basename "$dir")")"
+                fi
             fi
         fi
 
@@ -1241,8 +1569,8 @@ msb_agent_run() {
     # returns, the bridge is stopped and unused branches are tidied.
     # ------------------------------------------------------------
 
-    if [[ -n "$gitlab_branch" && -z "$gitlab_issue" ]]; then
-        echo "error: --branch requires --gitlab-issue" >&2
+    if [[ -n "$gitlab_branch" && -z "$gitlab_issue" && -z "$worktree_name" ]]; then
+        echo "error: --branch requires --gitlab-issue or --worktree" >&2
         return 1
     fi
 

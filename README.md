@@ -327,6 +327,48 @@ that is a linked worktree. The layout is fixed when the sandbox is created
 (recorded in the `msb-agent-layout` label), so a sandbox made for another
 layout is refused with a hint to `msb rm` it.
 
+## Worktrees
+
+```
+claude-msb --worktree feat-do-something --gitlab-issue 231
+claude-msb --worktree-remove feat-do-something
+```
+
+`--worktree NAME` runs the agent in `<checkout>/.worktrees/NAME`, a git
+worktree on branch `NAME` (or `--branch`), creating it first if needed,
+so several agents can work on one project at once. Inside the sandbox it
+is an ordinary checkout at `/workspace` with all its submodules.
+
+- **It is what `git worktree add` would make.** A new branch starts at the
+  current `HEAD` (or `--worktree-from REV`); an existing branch is checked
+  out. Nothing is fetched. Run it from the main checkout or one of its
+  worktrees, not from a submodule.
+- **Submodules are worktrees too.** Each submodule initialised in the main
+  checkout gets a worktree at its place in the new one, detached at the
+  commit the superproject records (as `git submodule update` would), and
+  so on for nested ones. They share the main checkout's objects, so only
+  the files are copied. With `--gitlab-issue`, the `working_set` ones are
+  then branched from their local default branch (git only lets one
+  worktree have a branch checked out, so the default branch itself is
+  never checked out there). A submodule whose recorded commit is missing
+  locally, or whose git config has settings that run commands, is left
+  empty with a warning.
+- **The worktrees are locked** (`git worktree list` shows `locked`). The
+  sandbox sees the worktree at `/workspace`, not at its host path, so git
+  there would otherwise treat it as deleted and `git worktree prune` (or
+  `gc`) would remove its metadata from the main repository.
+- **`.worktrees/` is added to `.git/info/exclude`**, but tools that don't
+  read git's ignore files will see the worktrees inside the checkout, and
+  so does an agent in the main checkout's sandbox.
+- **Each worktree has its own sandbox**, `<prefix><project>-wt-<NAME>`,
+  cloned from the main checkout's one if it exists (see "Setup scripts").
+- **`--worktree-remove NAME`** removes the worktree and its submodule
+  worktrees if none has changes or untracked files (`git worktree remove`
+  refuses worktrees containing submodules), keeps the branches, and offers
+  to remove the sandbox. Nothing is launched.
+- Git hooks don't run while the worktrees are created: the `.git`
+  directories are writable from sandboxes.
+
 ## GitLab integration
 
 ```
