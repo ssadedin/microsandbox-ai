@@ -256,8 +256,10 @@ def discover(root_workdir, root_gitdir, root_common, root_url, inst, root_projec
 # Classification
 # ----------------------------------------------------------------
 
-def in_working_set(project, patterns):
-    return any(fnmatch.fnmatchcase(project, p) for p in patterns)
+def in_working_set(r, patterns):
+    """Whether a repo's project path or its path in the checkout matches."""
+    return any(fnmatch.fnmatchcase(name, p) for name in (r["project"], r["path"]) if name
+               for p in patterns)
 
 
 def quiet_skip(r, patterns):
@@ -271,7 +273,7 @@ def quiet_skip(r, patterns):
         return None
     kind, val = read_head(r["gitdir"])
     if (kind == "detached" and r["recorded"] and val == r["recorded"]
-            and not in_working_set(r["project"], patterns) and not is_dirty(r)):
+            and not in_working_set(r, patterns) and not is_dirty(r)):
         return "detached on the commit the parent records, not in the working set"
     return None
 
@@ -304,7 +306,7 @@ def classify(r, branch, default, patterns):
         if r["recorded"] and val == r["recorded"]:
             if dirty:
                 return "ask", reasons, False
-            if in_working_set(r["project"], patterns):
+            if in_working_set(r, patterns):
                 return "checkout", [], True
             return "skip", ["detached on the commit the parent records, not in the working set"], False
         reasons.insert(0, f"detached at {val[:10]}"

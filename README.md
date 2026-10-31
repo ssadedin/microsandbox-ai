@@ -475,7 +475,8 @@ Instance, token and project mapping live on the host in
   entry are only needed to override that. Submodule projects are worked out
   from their URLs (relative ones such as `../x.git` resolve against the
   parent's remote); `submodules` overrides that per path.
-- `working_set` lists the projects (globs allowed) that are checked out to
+- `working_set` lists the projects or submodule paths (globs allowed, such
+  as `group/ui-*` or `libs/*`) that are checked out to
   their default branch automatically when a submodule is detached, as after a
   fresh clone or in a new worktree. Without it, detached submodules are
   skipped. "Skip and don't ask again" answers are remembered in

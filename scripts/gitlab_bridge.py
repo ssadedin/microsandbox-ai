@@ -60,7 +60,7 @@ Config (JSON):
           "instance": "git.example.com",
           "project": "group/app",                # where the root's MR goes
           "issue_project": "group/tracker",      # where issues live
-          "working_set": ["group/ui-*"],         # submodules to check out and branch
+          "working_set": ["group/ui-*", "libs/*"], # submodules (projects or paths) to branch
           "submodules": {"libs/x": "group/x"}    # optional path -> project overrides
         }
       }
