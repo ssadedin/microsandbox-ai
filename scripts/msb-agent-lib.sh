@@ -835,8 +835,7 @@ _msb_agent_extra_mounts() {
 #
 # Each runs as the guest user (with passwordless sudo) in the checkout,
 # once per sandbox and again when its content changes; a hash of what
-# last succeeded is kept in the guest, so worktree sandboxes cloned
-# from the main one don't rerun it. They only ever run inside the VM,
+# last succeeded is kept in the guest. They only ever run inside the VM,
 # with no more access than the agent has, so they need no approval.
 # A failure stops the launch, and the next launch retries.
 #
@@ -1211,9 +1210,9 @@ msb_agent_run() {
     local mounts_label=none
     # Extra host directories (see _msb_agent_extra_mounts), likewise
     # recorded in a label.
-    local -a extra_mounts=() extra_mount_args=() extra_restore_args=()
+    local -a extra_mounts=() extra_mount_args=()
     local extra_label=none
-    local git_dir="" git_common="" primary="" source_name=""
+    local git_dir="" git_common="" primary=""
     local linked_worktree=0
     local host_uid host_gid
     local guest_user guest_home
@@ -1451,7 +1450,7 @@ msb_agent_run() {
 
     local net_mode="${MSB_AGENT_NET:-allowlist}"
     local net_rules="" net_label net_hosts=""
-    local -a net_create_args net_restore_args
+    local -a net_create_args
 
     case "$net_mode" in
         open)
@@ -1483,7 +1482,6 @@ msb_agent_run() {
             # HTTPS that msb can intercept, so interception must be on
             # even when there are no secrets.
             net_create_args=( --net-default deny --net-rule "$net_rules" --tls-intercept )
-            net_restore_args=( --net-default deny --net-rule "$net_rules" )
             ;;
         *)
             echo "error: MSB_AGENT_NET must be 'allowlist' or 'open' (got '$net_mode')" >&2
@@ -1523,7 +1521,6 @@ msb_agent_run() {
 
             if [[ -n "$primary" ]]; then
                 primary="$(cd "$primary" && pwd -P)"
-                source_name="${sandbox_prefix:-}$(basename "$primary")"
 
                 # Worktrees in .worktrees are named alike in every
                 # project, so their sandboxes carry the project's name.
@@ -1630,7 +1627,7 @@ msb_agent_run() {
     # when a sandbox is created.
     # ------------------------------------------------------------
 
-    local -a ro_mount_args=() ro_restore_args=()
+    local -a ro_mount_args=()
 
     if declare -F "${agent}_msb_mounts" >/dev/null; then
         "${agent}_msb_mounts" || return 1
@@ -1646,7 +1643,6 @@ msb_agent_run() {
             mrest="${mspec#*|}"
             mname="${mrest#*|}"
             ro_mount_args+=( --mount-dir "${mspec%%|*}:/opt/msb-mounts/$mname:$ro_opts" )
-            ro_restore_args+=( -v "${mspec%%|*}:/opt/msb-mounts/$mname:$ro_opts" )
         done
     fi
 
@@ -1658,7 +1654,6 @@ msb_agent_run() {
         xopts="uid=$host_uid,gid=$host_gid,host-perms=private"
         [[ "$xmode" == ro ]] && xopts="ro,$xopts"
         extra_mount_args+=( --mount-dir "$xsrc:$xtarget:$xopts" )
-        extra_restore_args+=( -v "$xsrc:$xtarget:$xopts" )
     done
 
     # ------------------------------------------------------------
@@ -1684,8 +1679,9 @@ msb_agent_run() {
     fi
 
     # ------------------------------------------------------------
-    # Reuse an existing sandbox, clone the primary worktree VM disk
-    # into a fresh sandbox for linked worktrees, or create from scratch.
+    # Reuse an existing sandbox or create one from scratch. A linked
+    # worktree gets a new sandbox too, set up by the setup scripts:
+    # cloning the main checkout's sandbox copies its whole disk.
     #
     # The sandbox is per project and sandbox_prefix: agents that share a
     # prefix share it.
@@ -1755,71 +1751,6 @@ msb_agent_run() {
                 echo "         or set MSB_AGENT_NET=open to use an unrestricted network."
             } >&2
         fi
-
-    elif (( linked_worktree )) && \
-         [[ -n "$source_name" ]] && \
-         msb inspect "$source_name" >/dev/null 2>&1
-    then
-
-        echo "Cloning sandbox environment: $source_name -> $name"
-
-        local tmpdir snap
-
-        tmpdir="$(
-            mktemp -d \
-                "${TMPDIR:-/tmp}/${tool}-${source_name}.XXXXXX"
-        )" || return 1
-
-        snap="$tmpdir/${source_name}.msb"
-
-        echo "Snapshotting configured environment..."
-
-        if ! msb snap create \
-            --sandbox "$source_name" \
-            -o "$snap"
-        then
-            rm -rf "$tmpdir"
-            return 1
-        fi
-
-        echo "Restoring environment for worktree..."
-
-        _msb_agent_prepare_env || return 1
-
-        local -a restore_mounts=()
-        if [[ -d "$dir/.msb-agent" ]]; then
-            restore_mounts=(
-                -v "$dir/.msb-agent:$guest_dir/.msb-agent:ro,uid=$host_uid,gid=$host_gid,host-perms=private"
-            )
-        fi
-
-        if ! msb snap restore \
-            "$snap" \
-            --name "$name" \
-            --cpus 4 \
-            --memory 8G \
-            -v "$dir:$guest_dir:uid=$host_uid,gid=$host_gid,host-perms=private" \
-            -v "$git_common:$git_common:uid=$host_uid,gid=$host_gid,host-perms=private" \
-            ${env_mount_spec:+-v "$env_mount_spec"} \
-            "${restore_mounts[@]}" \
-            ${ro_restore_args[@]+"${ro_restore_args[@]}"} \
-            ${extra_restore_args[@]+"${extra_restore_args[@]}"} \
-            "${net_restore_args[@]}"
-        then
-            rm -rf "$tmpdir"
-            return 1
-        fi
-
-        rm -rf "$tmpdir"
-
-        msb modify "$name" \
-            --label "msb-agent-net=$net_label" \
-            --label "msb-agent-env=$env_mode" \
-            --label "msb-agent-layout=$guest_dir" \
-            --label "msb-agent-mounts=$mounts_label" \
-            --label "msb-agent-extra-mounts=$extra_label" \
-            >/dev/null \
-        || echo "warning: could not label sandbox $name" >&2
 
     else
 

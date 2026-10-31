@@ -270,8 +270,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
   user (with passwordless sudo, so use `sudo` for system packages) in the
   project directory, with a login shell.
 - Each runs once per sandbox and again whenever its content changes, so make
-  it safe to rerun. Worktree sandboxes cloned from the main one don't rerun
-  an unchanged script.
+  it safe to rerun.
 - A failing script stops the launch and is retried on the next one.
 - The scripts only run inside the VM, with the same access as the agent, so
   the project's script needs no approval even though the agent could change
@@ -366,7 +365,9 @@ is an ordinary checkout at `/workspace` with all its submodules.
   read git's ignore files will see the worktrees inside the checkout, and
   so does an agent in the main checkout's sandbox.
 - **Each worktree has its own sandbox**, `<prefix><project>-wt-<NAME>`,
-  cloned from the main checkout's one if it exists (see "Setup scripts").
+  created from scratch: mounts can only be set when a sandbox is created,
+  and copying the main checkout's sandbox is slow and copies its whole
+  disk. Put what it needs in the setup scripts (see "Setup scripts").
 - **`--worktree-remove NAME`** removes the worktree and its submodule
   worktrees if none has changes or untracked files (`git worktree remove`
   refuses worktrees containing submodules), keeps the branches, and offers
