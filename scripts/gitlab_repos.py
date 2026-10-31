@@ -181,7 +181,24 @@ def _submodule_gitdir(parent, workdir):
                for base in {parent["gitdir"], parent["common"]}]
     if not any(gitdir.startswith(a + os.sep) for a in allowed):
         raise BridgeError("git directory is outside the repository's modules directory")
-    return gitdir
+    return gitdir, _common_dir(gitdir, allowed)
+
+
+def _common_dir(gitdir, allowed):
+    """The common dir of a git dir: itself, or for a linked worktree (a
+    submodule checked out with git worktree) what its commondir file names."""
+    path = os.path.join(gitdir, "commondir")
+    if os.path.islink(path) or not os.path.isfile(path):
+        return gitdir
+    try:
+        with open(path) as f:
+            line = f.readline().strip()
+    except OSError:
+        raise BridgeError("unreadable commondir file")
+    common = os.path.realpath(os.path.join(gitdir, line))
+    if not any(common.startswith(a + os.sep) for a in allowed):
+        raise BridgeError("common git directory is outside the repository's modules directory")
+    return common
 
 
 def discover(root_workdir, root_gitdir, root_common, root_url, inst, root_project, root_cfg):
@@ -212,7 +229,7 @@ def discover(root_workdir, root_gitdir, root_common, root_url, inst, root_projec
             try:
                 if not r["workdir"].startswith(real_root + os.sep):
                     raise BridgeError("outside the checkout")
-                r["gitdir"] = r["common"] = _submodule_gitdir(parent, workdir)
+                r["gitdir"], r["common"] = _submodule_gitdir(parent, workdir)
                 url = _config_value(
                     [os.path.join(parent["common"], "config"),
                      os.path.join(parent["gitdir"], "config.worktree")],
