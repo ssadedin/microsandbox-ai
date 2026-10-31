@@ -372,7 +372,7 @@ How each repo is prepared at launch:
 |---|---|
 | on its default branch | branch from there |
 | already on the session branch | continue |
-| detached on the commit its parent records, project in `working_set` | fetch, check out and fast-forward the default branch, branch from it |
+| detached on the commit its parent records, project in `working_set` | fetch, check out and fast-forward the default branch, branch from it (in a linked worktree: branch from the local default branch, without fetching, see "Worktrees") |
 | detached on the commit its parent records, not in `working_set` | skipped silently |
 | anything else (other branch, detached elsewhere, uncommitted changes, local default branch ahead of origin, odd git config) | you are asked: check out and pull, skip, skip and don't ask again, or abort |
 

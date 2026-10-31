@@ -349,7 +349,8 @@ def ask_user(r, default, reasons, can_checkout, skip_unprepared):
 
     options = {}
     if can_checkout:
-        options["a"] = ("checkout", f"check out {default} and pull")
+        options["a"] = ("checkout", f"branch from local {default}" if is_linked_worktree(r)
+                        else f"check out {default} and pull")
     options["b"] = ("skip", "skip this repo for this session")
     options["s"] = ("skip-always", f"skip, and don't ask again for {r['project']}")
     options["c"] = ("abort", "abort")
@@ -397,8 +398,33 @@ def start_branch(r, branch):
     return start
 
 
+def is_linked_worktree(r):
+    return r["gitdir"] != r["common"]
+
+
+def detach_at_default(r, default):
+    """Detach at the local default branch, as `git worktree add` would branch
+    from it. A linked worktree can't check the branch out while another
+    worktree (usually the primary checkout) has it, and no fetch is done:
+    the base is the branch as it is in the user's repo."""
+    ref = f"refs/heads/{default}"
+    if not read_ref(r["common"], ref):
+        ref = f"refs/remotes/origin/{default}"
+        if not read_ref(r["common"], ref):
+            raise BridgeError(f"no local {default} branch to branch from")
+    ahead = ahead_of_origin(r["common"], default)
+    if ahead:
+        say(f"  note: {r['path']}: local {default} is {ahead} commit(s) ahead of "
+            f"origin/{default}; they will be part of its merge request")
+    rc, _, err = rgit(r, ["switch", "--no-recurse-submodules", "-q", "--detach", ref])
+    if rc:
+        raise BridgeError(f"could not check out {default}: {err.strip()[:200]}")
+
+
 def checkout_default(inst, r, default):
     """Fetch the default branch (token over https), check it out and fast-forward."""
+    if is_linked_worktree(r):
+        return detach_at_default(r, default)
     remote_ref = f"refs/remotes/origin/{default}"
     rc, _, err = git(
         ["--git-dir", r["common"]] + git_net_args()
