@@ -787,13 +787,6 @@ def main():
     p.add_argument("--skip-unprepared", action="store_true",
                    help="without a terminal, skip repos that need a decision instead of aborting")
 
-    p = sub.add_parser("working-set", help="print the submodule paths in the working_set "
-                       "(exit 3 if none is configured)")
-    p.add_argument("--repo", required=True, help="checkout directory")
-    p.add_argument("--git-dir", required=True, help="absolute git dir of the checkout")
-    p.add_argument("--git-common", required=True, help="absolute common git dir")
-    p.add_argument("--config", default=DEFAULT_CONFIG)
-
     p = sub.add_parser("serve", help="answer the sandbox's requests")
     p.add_argument("--state", required=True)
     p.add_argument("-d", "--dir", required=True, help="request directory")
@@ -811,8 +804,6 @@ def main():
         if args.cmd == "prepare":
             print(gitlab_repos.prepare(args))
             return 0
-        if args.cmd == "working-set":
-            return gitlab_repos.working_set(args)
         if args.cmd == "finish":
             return gitlab_repos.finish(args.state)
         bridge = Bridge(Session(args.state), args.max_writes)

@@ -347,25 +347,16 @@ is an ordinary checkout at `/workspace` with all its submodules.
   current `HEAD` (or `--worktree-from REV`); an existing branch is checked
   out. Nothing is fetched. Run it from the main checkout or one of its
   worktrees, not from a submodule.
-- **Submodules you work on are worktrees too.** Those in the `working_set`
-  (see "Configuration" under "GitLab integration"; it is read even without
-  `--gitlab-issue`), and any containing one, get a worktree at their place
-  in the new one, detached at the commit the superproject records (as
-  `git submodule update` would). They share the main checkout's objects,
-  so only the files are copied. With `--gitlab-issue` they are then
-  branched from their local default branch (git only lets one worktree
-  have a branch checked out, so the default branch itself is never checked
-  out there). A submodule whose recorded commit is missing locally, or
-  whose git config has settings that run commands, is left empty with a
-  warning.
-- **The other submodules are mounted read-only from the main checkout**,
-  as they are there (not necessarily at the commit the worktree records).
-  Git in the sandbox can't work inside them, since their git data stays
-  out of it, so they are marked `skip-worktree` in the worktree's index
-  and git elsewhere ignores them; `git submodule` commands fail for them.
-  On the host they are empty directories. Without a `working_set` every
-  submodule is a worktree. The set is fixed when the sandbox is created:
-  after changing the `working_set`, `msb rm` the worktree's sandbox.
+- **Submodules are worktrees too.** Each submodule initialised in the main
+  checkout gets a worktree at its place in the new one, detached at the
+  commit the superproject records (as `git submodule update` would), and
+  so on for nested ones. They share the main checkout's objects, so only
+  the files are copied. With `--gitlab-issue`, the `working_set` ones are
+  then branched from their local default branch (git only lets one
+  worktree have a branch checked out, so the default branch itself is
+  never checked out there). A submodule whose recorded commit is missing
+  locally, or whose git config has settings that run commands, is left
+  empty with a warning.
 - **The worktrees are locked** (`git worktree list` shows `locked`). The
   sandbox sees the worktree at `/workspace`, not at its host path, so git
   there would otherwise treat it as deleted and `git worktree prune` (or

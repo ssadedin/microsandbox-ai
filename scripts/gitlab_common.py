@@ -180,7 +180,7 @@ def slugify(text, limit=60):
 class Instance:
     """A configured GitLab instance, including its token."""
 
-    def __init__(self, cfg, key, with_token=True):
+    def __init__(self, cfg, key):
         inst = (cfg.get("instances") or {}).get(key)
         if inst is None:
             raise BridgeError(f"unknown GitLab instance {key!r}")
@@ -188,7 +188,7 @@ class Instance:
         self.base = (inst.get("url") or f"https://{key}").rstrip("/")
         self.host = (urllib.parse.urlparse(self.base).hostname or key).lower()
         self.ca_file = os.path.expanduser(inst["ca_file"]) if inst.get("ca_file") else None
-        self.token = self._read_token(key, inst) if with_token else None
+        self.token = self._read_token(key, inst)
 
     @staticmethod
     def _read_token(key, inst):
