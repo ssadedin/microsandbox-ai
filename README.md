@@ -357,6 +357,26 @@ is an ordinary checkout at `/workspace` with all its submodules.
   never checked out there). A submodule whose recorded commit is missing
   locally, or whose git config has settings that run commands, is left
   empty with a warning.
+- **Submodules can be read-only or left out** with a committed
+  `.msb-agent/submodules`, read from the worktree, one `PATH MODE` per line
+  (`PATH` may be a glob, `#` starts a comment; the first match wins):
+
+  ```
+  CXP/cxp.wiki   exclude
+  camelpack      readonly
+  ```
+
+  `exclude` leaves the submodule uninitialised (an empty directory).
+  `readonly` mounts it read-only from the main checkout as it is there,
+  which is not necessarily the commit the worktree records, including its
+  untracked and ignored files. Git in the sandbox can't work inside it
+  (its git data stays out of the sandbox), so it is marked `skip-worktree`
+  in the worktree's index and git elsewhere ignores it; `git submodule`
+  commands fail for it. Builds that write into it fail too, so use
+  `readonly` for submodules that are only read, such as documentation. A
+  submodule that is already a worktree stays one, and the read-only set is
+  fixed when the sandbox is created: after changing it, `msb rm` the
+  worktree's sandbox.
 - **The worktrees are locked** (`git worktree list` shows `locked`). The
   sandbox sees the worktree at `/workspace`, not at its host path, so git
   there would otherwise treat it as deleted and `git worktree prune` (or

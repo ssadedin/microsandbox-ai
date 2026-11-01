@@ -991,7 +991,8 @@ _msb_agent_wt_same_repo() {
 }
 
 # Create (or reuse) the worktree of TOP named NAME on BRANCH, from FROM
-# (default HEAD) if BRANCH is new, and the submodule worktrees in it.
+# (default HEAD) if BRANCH is new. Its submodules are set up on every
+# launch, by _msb_agent_wt_prepare_submodules.
 # Like git worktree add, FROM is resolved in the current directory.
 _msb_agent_wt_create() {
     local top="$1" wt_name="$2" branch="$3" from="$4"
@@ -1034,8 +1035,6 @@ _msb_agent_wt_create() {
     else
         _msb_agent_wt_git worktree add --lock -b "$branch" "$wt" "${from:-HEAD}" || return 1
     fi
-
-    _msb_agent_wt_submodules "$top" "$wt" 1
 }
 
 # Print "SRC<TAB>DST" for the submodules of PARENT_WT (a worktree of
@@ -1058,8 +1057,56 @@ _msb_agent_wt_submodule_paths() {
     done < <(git config --file "$parent_wt/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null)
 }
 
+# Set up the submodules of worktree WT of the checkout TOP. Each is a
+# worktree unless the worktree's .msb-agent/submodules says otherwise,
+# one "PATH MODE" per line (PATH may be a glob; the first match wins):
+#
+#   readonly  mounted read-only from the checkout ("SRC|PATH" entries
+#             added to wt_overlays), and marked skip-worktree in the
+#             worktree's index so git there doesn't look into it (its
+#             .git points at git data the sandbox lacks)
+#   exclude   left uninitialised (an empty directory), and listed in
+#             wt_excluded
+#
+# A submodule that is already a worktree stays one.
+_msb_agent_wt_prepare_submodules() {
+    local top="$1" wt_root="$2" file="$2/.msb-agent/submodules"
+    local pattern mode extra
+    local -a wt_rules=()
+
+    if [[ -f "$file" && ! -L "$file" ]]; then
+        while read -r pattern mode extra; do
+            [[ -z "$pattern" || "$pattern" == \#* ]] && continue
+            case "$mode" in
+                readonly|exclude) ;;
+                *)
+                    echo "warning: $file: ignoring '$pattern $mode${extra:+ $extra}' (want PATH readonly|exclude)" >&2
+                    continue
+                    ;;
+            esac
+            [[ -z "$extra" ]] || echo "warning: $file: ignoring '$extra' after '$pattern $mode'" >&2
+            wt_rules+=( "$mode|${pattern%/}" )
+        done < "$file"
+    fi
+
+    _msb_agent_wt_submodules "$top" "$wt_root" 1
+}
+
+# Print the mode for submodule PATH (in the checkout): worktree,
+# readonly or exclude, from wt_rules.
+_msb_agent_wt_mode() {
+    local rule
+    for rule in ${wt_rules[@]+"${wt_rules[@]}"}; do
+        if [[ "$1" == ${rule#*|} ]]; then
+            printf '%s' "${rule%%|*}"
+            return
+        fi
+    done
+    printf worktree
+}
+
 _msb_agent_wt_submodules() {
-    local parent_src="$1" parent_wt="$2" depth="$3" src dst rel recorded
+    local parent_src="$1" parent_wt="$2" depth="$3" src dst rel path recorded mode
     local -a pairs=()
 
     (( depth > 8 )) && return 0
@@ -1069,9 +1116,36 @@ _msb_agent_wt_submodules() {
 
     for rel in ${pairs[@]+"${pairs[@]}"}; do
         IFS=$'\t' read -r src dst <<< "$rel"
+        rel="${dst#"$parent_wt"/}"
+        path="${dst#"$wt_root"/}"
+
+        mode="$(_msb_agent_wt_mode "$path")"
+
+        if [[ -e "$dst/.git" && "$mode" != worktree ]]; then
+            echo "warning: $path is already a worktree, so it is not made $mode;" \
+                 "remove the worktree and relaunch to change that" >&2
+        elif [[ "$mode" == exclude ]]; then
+            git -C "$parent_wt" update-index --no-skip-worktree -- "$rel" 2>/dev/null
+            wt_excluded+=( "$path" )
+            echo "Excluded submodule: $path"
+            continue
+        elif [[ "$mode" == readonly ]]; then
+            if [[ -n "$(ls -A "$dst" 2>/dev/null)" || -L "$dst" ]]; then
+                echo "warning: ${dst#"$top"/} is not empty; not mounting $src over it" >&2
+                continue
+            fi
+            mkdir -p "$dst" \
+            && git -C "$parent_wt" update-index --skip-worktree -- "$rel" \
+            || return 1
+            wt_overlays+=( "$src|$path" )
+            echo "Read-only submodule: $path (from $src)"
+            continue
+        fi
+
+        git -C "$parent_wt" update-index --no-skip-worktree -- "$rel" 2>/dev/null
 
         if [[ ! -e "$dst/.git" ]]; then
-            recorded="$(git -C "$parent_wt" rev-parse -q --verify "HEAD:${dst#"$parent_wt"/}" 2>/dev/null)" || continue
+            recorded="$(git -C "$parent_wt" rev-parse -q --verify "HEAD:$rel" 2>/dev/null)" || continue
 
             if [[ -n "$(_msb_agent_wt_audit "$src")" ]]; then
                 echo "warning: $src has git config settings that run commands; left ${dst#"$top"/} empty" >&2
@@ -1088,7 +1162,7 @@ _msb_agent_wt_submodules() {
                 echo "warning: could not create submodule worktree ${dst#"$top"/}; left empty" >&2
                 continue
             }
-            echo "Submodule worktree: ${dst#"$top"/} (detached at ${recorded:0:10})"
+            echo "Submodule worktree: $path (detached at ${recorded:0:10})"
         elif ! _msb_agent_wt_same_repo "$dst" "$src"; then
             echo "warning: ${dst#"$top"/} is not a worktree of $src; leaving it as it is" >&2
             continue
@@ -1212,6 +1286,11 @@ msb_agent_run() {
     # recorded in a label.
     local -a extra_mounts=() extra_mount_args=()
     local extra_label=none
+    # Submodules of a .worktrees worktree mounted read-only from the
+    # main checkout ("SRC|PATH", see _msb_agent_wt_prepare_submodules),
+    # likewise recorded in a label, and those left out.
+    local -a wt_overlays=() wt_excluded=() overlay_mount_args=()
+    local overlay_label=none
     local git_dir="" git_common="" primary=""
     local linked_worktree=0
     local host_uid host_gid
@@ -1526,6 +1605,7 @@ msb_agent_run() {
                 # project, so their sandboxes carry the project's name.
                 if [[ "$(dirname "$dir")" == "$primary/.worktrees" ]]; then
                     name="$(_msb_agent_wt_sandbox "$primary" "$(basename "$dir")")"
+                    _msb_agent_wt_prepare_submodules "$primary" "$dir" || return 1
                 fi
             fi
         fi
@@ -1656,6 +1736,16 @@ msb_agent_run() {
         extra_mount_args+=( --mount-dir "$xsrc:$xtarget:$xopts" )
     done
 
+    for xspec in ${wt_overlays[@]+"${wt_overlays[@]}"}; do
+        overlay_mount_args+=(
+            --mount-dir
+            "${xspec%%|*}:$guest_dir/${xspec#*|}:ro,uid=$host_uid,gid=$host_gid,host-perms=private"
+        )
+    done
+    if (( ${#wt_overlays[@]} > 0 )); then
+        overlay_label="$(printf '%s\n' "${wt_overlays[@]}" | sort | cksum | cut -d' ' -f1)"
+    fi
+
     # ------------------------------------------------------------
     # .env handling. Decided when a sandbox is created (mounts can't
     # change later) and recorded in the msb-agent-env label:
@@ -1715,6 +1805,17 @@ msb_agent_run() {
                 echo "       of host config directories than this launch asks for. msb can't"
                 echo "       change mounts in place; remove the sandbox (installed packages"
                 echo "       are lost) or change the mount setting back:"
+                echo "           msb rm $name"
+            } >&2
+            return 1
+        fi
+
+        have_mounts="$(_msb_agent_label "$name" msb-agent-overlays none)"
+        if [[ -n "$have_mounts" && "$have_mounts" != "$overlay_label" ]]; then
+            {
+                echo "error: sandbox $name was created with a different set of read-only"
+                echo "       submodules (the working_set changed?). msb can't change mounts"
+                echo "       in place; remove the sandbox (installed packages are lost):"
                 echo "           msb rm $name"
             } >&2
             return 1
@@ -1793,6 +1894,7 @@ msb_agent_run() {
         fi
 
         create_mounts+=( ${extra_mount_args[@]+"${extra_mount_args[@]}"} )
+        create_mounts+=( ${overlay_mount_args[@]+"${overlay_mount_args[@]}"} )
 
         msb create \
             --name "$name" \
@@ -1806,6 +1908,7 @@ msb_agent_run() {
             --label "msb-agent-layout=$guest_dir" \
             --label "msb-agent-mounts=$mounts_label" \
             --label "msb-agent-extra-mounts=$extra_label" \
+            --label "msb-agent-overlays=$overlay_label" \
             --trust-host-cas \
             "${secret_args[@]}" \
             "${create_mounts[@]}" \
@@ -2262,6 +2365,14 @@ msb_agent_run() {
 
     if [[ -n "$guest_gitdir" ]]; then
         extra_system_prompt+=$'\n\n'"The project you were started in is a git submodule, and you are working in $guest_dir. Only this submodule's working tree and its own git data are present under /workspace; the rest of the superproject is deliberately not available, so keep your changes within this directory."
+    fi
+
+    if (( ${#wt_overlays[@]} > 0 )); then
+        extra_system_prompt+=$'\n\n'"These submodules are read-only copies from the user's main checkout, there for reference and not to be changed: $(printf '%s\n' "${wt_overlays[@]#*|}" | paste -sd, - | sed 's/,/, /g'). You can read them but not change them, and git does not work inside them (their git data is not in the sandbox), so git submodule commands fail for them; git in the rest of the checkout ignores them."
+    fi
+
+    if (( ${#wt_excluded[@]} > 0 )); then
+        extra_system_prompt+=$'\n\n'"These submodules are deliberately not checked out (their directories are empty) because the project doesn't need them here: $(printf '%s\n' "${wt_excluded[@]}" | paste -sd, - | sed 's/,/, /g'). Don't try to initialise them."
     fi
 
     if (( ${#extra_mounts[@]} > 0 )); then
