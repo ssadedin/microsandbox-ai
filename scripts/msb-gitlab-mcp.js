@@ -107,12 +107,19 @@ const TOOLS = [
       "nothing, and a branch that changes submodule pointers is refused. You have no git credentials, so do " +
       "not try to push yourself. Use `requires` only where one repository's change cannot work without " +
       "another's (a real functional dependency, with a one-line reason), never for a submodule pointer update; " +
-      "everything else is listed as related automatically.",
+      "everything else is listed as related automatically. If you rewrote commits you already submitted in " +
+      "this session (e.g. the user asked you to restructure them), submit again with `rewrite` set: the branch " +
+      "is force-pushed, but only over what this session last pushed.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string", description: "Merge request title (one line), used for every repository unless overridden." },
         description: { type: "string", description: "What changed and why (Markdown). Optional." },
+        rewrite: {
+          type: "boolean",
+          description: "Replace a branch this session already pushed with its rewritten commits (force push " +
+            "with a lease on the last pushed commit). Refused if anyone else has pushed since. Default false.",
+        },
         overrides: {
           type: "array",
           description: "Optional per-repository title or description.",

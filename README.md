@@ -510,8 +510,13 @@ as it was and skips it. A clean submodule detached on its recorded commit that i
 outside the `working_set` is skipped without asking GitLab anything, so it does
 not need a valid project at all. Only a failure in the checkout itself is fatal.
 
-Only submodules that are initialised at launch take part. Pushes are never
-forced and never target a default or protected branch.
+Only submodules that are initialised at launch take part. Pushes never target
+a default or protected branch, and are not forced unless the agent submits with
+`rewrite` (for example after you ask it to restructure its commits). That
+force-pushes with a lease on the commit the same session last pushed, so it can
+only replace the agent's own push from this session and fails if anyone else
+has pushed since. A branch pushed in an earlier session or by someone else is
+never forced; force push it yourself if needed.
 
 Example working configuration for VCGS repositories / projects. It uses no
 machine-specific paths, so it can be shared as is (each person sets

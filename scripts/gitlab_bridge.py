@@ -28,7 +28,9 @@ Operations the agent can request:
     comment_merge_request      the MR of one repo's branch
     submit_merge_requests      push the branch of every repo that has
                                commits and open (or update) its MR, then
-                               link the MRs to each other and the ticket
+                               link the MRs to each other and the ticket;
+                               with "rewrite" a branch already pushed in
+                               this session may be force-pushed
 
 Requests never name a project, issue, branch or URL; everything that
 could redirect the token or widen access comes from host-side state:
@@ -76,7 +78,12 @@ Pushing runs git against a scratch repository that borrows the
 checkout's objects through objects/info/alternates. The checkout's own
 .git/config and hooks, which the agent can edit, are never consulted.
 Branches are pushed without force, never to a default or protected
-branch, and never with submodule pointer changes.
+branch, and never with submodule pointer changes. The one exception is a
+"rewrite" submit, for when the agent restructured commits it already
+submitted: it force-pushes with a lease on the sha this session last
+pushed, so it only replaces the session's own work and fails if anyone
+else has pushed since. A branch not pushed in this session is never
+forced.
 
 Requests are files: a client writes DIR/.ID.tmp, renames it to ID.req
 (JSON, {"op": ..., ...}) and waits for ID.done (JSON, {"text": ...} plus
@@ -236,16 +243,39 @@ def replace_links(description, section):
 # Pushing, isolated from the (agent-writable) checkout's config
 # ----------------------------------------------------------------
 
-def push_branch(inst, r, branch, tip):
-    with scratch_repo(r["common"], {f"refs/heads/{branch}": tip}) as repo:
+def push_branch(inst, r, branch, tip, lease=None):
+    """Push tip to the branch. With lease (a sha), the push may rewrite the
+    branch, but only while the remote still points at exactly that sha.
+    Returns True when the remote branch was rewritten."""
+    ref = f"refs/heads/{branch}"
+    force = [f"--force-with-lease={ref}:{lease}"] if lease else []
+    with scratch_repo(r["common"], {ref: tip}) as repo:
         rc, out, err = git(
             ["--git-dir", repo] + git_net_args()
-            + ["push", "--no-verify", "--porcelain", inst.repo_url(r["project"]),
-               f"refs/heads/{branch}:refs/heads/{branch}"],
+            + ["push", "--no-verify", "--porcelain"] + force
+            + [inst.repo_url(r["project"]), f"{ref}:{ref}"],
             env=inst.git_net_env(), timeout=300, secrets=inst)
     if rc:
-        raise BridgeError(f"git push of {r['path']} failed (not forced): "
-                          f"{(out + err).strip()[-500:]}")
+        text = (out + err).strip()
+        if lease and "stale info" in text:
+            hint = (" The remote branch is no longer what this session last pushed (someone else "
+                    "pushed to it), so it was not overwritten; tell the user.")
+        elif lease:
+            hint = ""
+        elif "fetch first" in text:
+            hint = (" The remote branch has commits this repository does not have (someone else "
+                    "pushed to it); tell the user.")
+        elif "non-fast-forward" in text:
+            hint = (" The commits were rewritten. Submit again with rewrite set to replace the "
+                    "remote branch, which only works if this session pushed it; otherwise the user "
+                    "has to force push it themselves." if not r.get("submitted") else
+                    " The commits were rewritten; submit again with rewrite set to replace them.")
+        else:
+            hint = ""
+        raise BridgeError(f"git push of {r['path']} failed"
+                          f"{' (forced with lease)' if lease else ' (not forced)'}: "
+                          f"{text[-500:]}{hint}")
+    return any(line.startswith("+\t") for line in out.splitlines())
 
 
 # ----------------------------------------------------------------
@@ -501,6 +531,10 @@ class Bridge:
         title = self._title(req, "title")
         description = self._markdown(req, "description", required=False)
 
+        rewrite = req.get("rewrite", False)
+        if not isinstance(rewrite, bool):
+            raise BridgeError("'rewrite' must be true or false")
+
         overrides = req.get("overrides") or []
         requires = req.get("requires") or []
         if not isinstance(overrides, list) or not isinstance(requires, list) \
@@ -555,10 +589,10 @@ class Bridge:
 
         if errors:
             raise BridgeError("nothing was sent:\n- " + "\n- ".join(errors))
-        return title, description, own, deps, touched
+        return title, description, own, deps, touched, rewrite
 
     def submit_merge_requests(self, req):
-        title, description, own, deps, touched = self._plan(req)
+        title, description, own, deps, touched, rewrite = self._plan(req)
         if not touched:
             return (f"No repository has commits on {self.branch} beyond its default branch, "
                     "so there is nothing to submit.")
@@ -568,7 +602,12 @@ class Bridge:
             path = r["path"]
             try:
                 self._spend_write()
-                push_branch(self.s.inst, r, self.branch, a["tip"])
+                prev = r.get("submitted") or {}
+                lease = prev.get("sha") if rewrite and prev.get("sha") != a["tip"] else None
+                forced = push_branch(self.s.inst, r, self.branch, a["tip"], lease)
+                # Record the push at once: it is the lease for any later rewrite.
+                r["submitted"] = {"sha": a["tip"], "mr": prev.get("mr", "")}
+                self.s.save()
                 mr = self._open_mr(r)
                 if mr is None:
                     cfg = own.get(path, {})
@@ -580,6 +619,8 @@ class Bridge:
                     results[path] = f"opened {mr.get('web_url')}"
                 else:
                     results[path] = f"updated {mr.get('web_url')}"
+                if forced:
+                    results[path] += " (branch rewritten by force push)"
                 mrs[path] = mr
                 r["submitted"] = {"sha": a["tip"], "mr": mr.get("web_url", "")}
                 self.s.save()

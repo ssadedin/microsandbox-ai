@@ -705,7 +705,9 @@ def briefing(state):
         "gitlab_comment_merge_request for progress notes or questions. Set `requires` only where one "
         "repository's change genuinely cannot work without another's (for example it calls an endpoint "
         "the other adds), with a one-line reason; a submodule pointer update is not a reason. Otherwise "
-        "the merge requests are simply listed as related.",
+        "the merge requests are simply listed as related. If the user asks you to restructure commits "
+        "that were already submitted, rewrite them locally and call gitlab_submit_merge_requests again "
+        "with rewrite set to true; the host force-pushes only over what this session pushed.",
         "",
         "In comments and merge request descriptions, never start a line with \"/\": GitLab would run it "
         "as a quick action, so the host escapes such lines (even in code blocks) and they show a stray "
