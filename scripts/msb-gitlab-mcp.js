@@ -32,7 +32,7 @@ const repoProp = {
 };
 const bodySchema = {
   type: "object",
-  properties: { body: { type: "string", description: "Comment text (Markdown)." } },
+  properties: { body: { type: "string", description: "Comment text (Markdown). The host appends the AI-agent footer itself; do not add it." } },
   required: ["body"],
 };
 const noArgs = { type: "object", properties: {} };

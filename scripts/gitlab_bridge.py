@@ -131,6 +131,10 @@ IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
                "gif": "image/gif", "webp": "image/webp"}
 
 FOOTER = "\n\n---\n_Posted by an AI coding agent working in a sandbox (msb-agent)._"
+# The agent sees the footer on its earlier comments and sometimes copies it.
+COPIED_FOOTER_RE = re.compile(
+    r"(?:\s*(?:---|\*\*\*|___)?\s*[_*]*Posted by an AI coding agent working in a sandbox "
+    r"\(msb-agent\)\.?[_*]*)+\s*\Z")
 LINKS_START = "<!-- msb-agent:links:start -->"
 LINKS_END = "<!-- msb-agent:links:end -->"
 ISSUE_MARK = "<!-- msb-agent:merge-requests -->"
@@ -505,14 +509,21 @@ class Bridge:
 
     # -- commenting ------------------------------------------------
 
+    def _comment(self, req):
+        """The agent's comment text with any footer it copied removed, plus the footer."""
+        body = COPIED_FOOTER_RE.sub("", self._markdown(req, "body"))
+        if not body.strip():
+            raise BridgeError("'body' must be non-empty text")
+        return body + FOOTER
+
     def comment_issue(self, req):
-        body = self._markdown(req, "body")
+        body = self._comment(req)
         self._spend_write()
-        note = self.gl.call("POST", self._issue_path() + "/notes", body={"body": body + FOOTER})
+        note = self.gl.call("POST", self._issue_path() + "/notes", body={"body": body})
         return f"Comment posted on issue {self.s.issue['ref']} (note {note.get('id')})."
 
     def comment_merge_request(self, req):
-        body = self._markdown(req, "body")
+        body = self._comment(req)
         r = self._repo(req)
         mr = self._open_mr(r)
         if mr is None:
@@ -521,7 +532,7 @@ class Bridge:
         self._spend_write()
         note = self.gl.call(
             "POST", f"{self.gl.project_path(r['project'])}/merge_requests/{mr['iid']}/notes",
-            body={"body": body + FOOTER})
+            body={"body": body})
         return f"Comment posted on merge request {r['project']}!{mr['iid']} (note {note.get('id')})."
 
     # -- submitting ------------------------------------------------
