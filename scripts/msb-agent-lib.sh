@@ -478,6 +478,91 @@ _msb_agent_prepare_env() {
 }
 
 # ----------------------------------------------------------------
+# Succeed unless PATH's filesystem reports that it doesn't support
+# user xattrs (common on network drives). This mirrors msb's own probe
+# for stat-virt=strict mounts: writable mounts (MODE rw) need xattr
+# writes, read-only ones (MODE ro) only reads. Other errors, or no way
+# to probe, count as supported so msb reports them itself.
+#
+# Usage: _msb_agent_xattr_supported PATH MODE
+# ----------------------------------------------------------------
+_msb_agent_xattr_supported() {
+    local path="$1" mode="$2" err
+
+    if [[ "$(uname -s)" == Darwin ]]; then
+        if [[ "$mode" == ro ]]; then
+            err="$(xattr -p user.msb._probe "$path" 2>&1 >/dev/null)"
+        else
+            err="$(xattr -w user.msb._probe 1 "$path" 2>&1 >/dev/null)" \
+                && xattr -d user.msb._probe "$path" 2>/dev/null
+        fi
+        [[ "$err" != *"not supported"* ]]
+        return
+    fi
+
+    command -v python3 >/dev/null 2>&1 || return 0
+
+    python3 -I - "$path" "$mode" <<'EOF'
+import errno, os, sys
+path, mode = sys.argv[1:]
+key = "user.msb._probe"
+try:
+    if mode == "ro":
+        os.getxattr(path, key)
+    else:
+        os.setxattr(path, key, b"\1")
+        os.removexattr(path, key)
+except OSError as e:
+    sys.exit(1 if e.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else 0)
+EOF
+}
+
+# ----------------------------------------------------------------
+# Add stat-virt=relaxed to every --mount-dir/--mount-file in the
+# caller's create_mounts whose source lacks the xattr support msb's
+# default (strict) stat virtualization needs, and warn about them.
+# Relaxed mounts work, but guest chown/chmod there may fail or not stick.
+# ----------------------------------------------------------------
+_msb_agent_relax_mounts() {
+    local i spec src opts mode
+    local -a relaxed=()
+
+    for (( i = 1; i < ${#create_mounts[@]}; i += 2 )); do
+        case "${create_mounts[i-1]}" in
+            --mount-dir|--mount-file) ;;
+            *) continue ;;
+        esac
+        spec="${create_mounts[i]}"
+        src="${spec%%:*}"
+        opts="${spec#*:*:}"
+        [[ "$opts" == "$spec" ]] && opts=""
+        [[ ",$opts," == *,stat-virt=* ]] && continue
+
+        mode=rw
+        [[ ",$opts," == *,ro,* ]] && mode=ro
+
+        _msb_agent_xattr_supported "$src" "$mode" && continue
+
+        if [[ -n "$opts" ]]; then
+            create_mounts[i]="$spec,stat-virt=relaxed"
+        else
+            create_mounts[i]="$spec:stat-virt=relaxed"
+        fi
+        relaxed+=( "$src" )
+    done
+
+    if (( ${#relaxed[@]} > 0 )); then
+        {
+            echo "warning: these mounts are on filesystems without extended attribute"
+            echo "         (xattr) support, e.g. network drives, so they use relaxed stat"
+            echo "         virtualization: changing file ownership or permissions inside"
+            echo "         the sandbox may fail or not stick:"
+            printf '           %s\n' "${relaxed[@]}"
+        } >&2
+    fi
+}
+
+# ----------------------------------------------------------------
 # Warn about symlinks under DIR that point outside it or are broken:
 # msb blocks symlinks that leave a mounted directory, so they would not
 # work in the sandbox.
@@ -1895,6 +1980,8 @@ msb_agent_run() {
 
         create_mounts+=( ${extra_mount_args[@]+"${extra_mount_args[@]}"} )
         create_mounts+=( ${overlay_mount_args[@]+"${overlay_mount_args[@]}"} )
+
+        _msb_agent_relax_mounts
 
         msb create \
             --name "$name" \
