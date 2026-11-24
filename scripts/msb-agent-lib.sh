@@ -386,6 +386,16 @@ msb_agent_bedrock() {
     echo "Bedrock: short-term token minted from profile '$profile' ($region, ${expiry}s)"
 }
 
+# Run uv with the OS certificate store trusted, so package downloads
+# work behind TLS-intercepting corporate proxies whose CA is only in the
+# system keychain. UV_SYSTEM_CERTS is the current name; older uv only
+# knows UV_NATIVE_TLS and rejects the --system-certs flag.
+_msb_agent_uv() {
+    UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-1}" \
+    UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}" \
+        uv "$@"
+}
+
 # ----------------------------------------------------------------
 # Print a short-term Amazon Bedrock API key (bearer token) signed with
 # credentials from the given AWS profile. Prints nothing on failure
@@ -407,13 +417,13 @@ _msb_agent_bedrock_token() {
 
     # Run in a clean-ish env: ignore ambient AWS credentials so only the
     # dedicated profile is ever used.
-    env -u AWS_ACCESS_KEY_ID \
-        -u AWS_SECRET_ACCESS_KEY \
-        -u AWS_SESSION_TOKEN \
-        -u AWS_BEARER_TOKEN_BEDROCK \
+    (
+        unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
+            AWS_BEARER_TOKEN_BEDROCK
         AWS_PROFILE="$profile" \
-        uv run --quiet --no-project --with botocore python3 - \
-            "$profile" "$region" "$expiry" <<'PY'
+            _msb_agent_uv run --quiet --no-project --with botocore python3 - \
+                "$profile" "$region" "$expiry"
+    ) <<'PY'
 import base64, sys
 from botocore.session import Session
 from botocore.exceptions import ProfileNotFound, BotoCoreError
@@ -2365,7 +2375,7 @@ msb_agent_run() {
 
         echo "Starting on-demand screenshot helper for window: $screenshot_window"
 
-        uv run --quiet --no-project --with pyobjc-framework-Quartz \
+        _msb_agent_uv run --quiet --no-project --with pyobjc-framework-Quartz \
             python3 "$_MSB_AGENT_LIB_DIR/capture_screenshots.py" \
             --dir "$shot_dir" \
             --min-interval "$screenshot_min_interval" \
@@ -2599,7 +2609,7 @@ _msb_agent_choose_window() {
     local -a ids labels
 
     listing="$(
-        uv run --quiet --no-project --with pyobjc-framework-Quartz \
+        _msb_agent_uv run --quiet --no-project --with pyobjc-framework-Quartz \
             python3 "$_MSB_AGENT_LIB_DIR/capture_screenshots.py" --list
     )" || {
         echo "error: unable to list windows" >&2
