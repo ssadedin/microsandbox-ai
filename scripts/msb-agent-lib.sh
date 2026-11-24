@@ -45,8 +45,10 @@
 # Directory containing this library (used to locate capture_screenshots.py).
 _MSB_AGENT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-# Always appended to the agent's system prompt.
-_MSB_AGENT_ENV_PROMPT="$(cat <<'EOF_PROMPT'
+# Always appended to the agent's system prompt. Read with read -d ''
+# rather than $(cat <<EOF): bash 3.2 (macOS /bin/bash) scans a heredoc
+# inside $(...) for quotes and parens, so an apostrophe breaks parsing.
+IFS= read -r -d '' _MSB_AGENT_ENV_PROMPT <<'EOF_PROMPT' || true
 You are running inside a microsandbox VM (Debian, passwordless sudo). The project is mounted at /workspace. API credentials are placeholders that are replaced with real values by a proxy on the host; they are not usable secrets.
 
 You have full administrator rights here: sudo needs no password, and the VM is disposable, so nothing you install can affect the user's machine. If building, running or testing needs a tool, runtime, database or library that is missing, install it instead of working around it (do not mock or stub it out, skip tests, or rewrite code to avoid a dependency). Use `sudo apt-get update && sudo apt-get install -y <package>` for system packages and toolchains (the Debian mirrors are reachable), and the normal package managers for language dependencies (npm, pnpm, yarn, pip, uv, cargo, go, Maven, Gradle, gem, composer, NuGet and similar), whose upstream registries are reachable too. JDK and toolchain managers (SDKMAN, Adoptium, rustup) and Playwright browser downloads work as well. Installs persist in this sandbox across sessions of this project, but a new sandbox starts without them: when you install something a fresh sandbox would also need, suggest adding it to .msb-agent/setup.sh in the project (a bash script run as your user, with sudo, in every new sandbox and again whenever it changes; it should be safe to rerun). It may be read-only here; if so, give the user the lines to add. Also mention anything the project's own setup docs should cover. If something you need is blocked, see the note on network access.
@@ -60,7 +62,7 @@ Known quirk: an allowed host can briefly refuse connections ("Connection refused
 
 Docker: run `msb-docker` to install (if needed) and start it. There is no init system and the root filesystem is an overlay Docker cannot store images on, so do not install or start Docker any other way; the helper puts its storage on a loop-mounted disk image. Rerun it after a sandbox restart. Containers do not trust the proxy CA: for `docker run`, mount /etc/ssl/certs/ca-certificates.crt read-only at the same path and set SSL_CERT_FILE and CURL_CA_BUNDLE to it (images may set their own bundle path); for `docker build`, pass it with `--secret id=ca,src=/etc/ssl/certs/ca-certificates.crt` and use `RUN --mount=type=secret,id=ca` with those variables pointed at /run/secrets/ca. Do not mount it over the image's own bundle path during a build, as installing ca-certificates then fails.
 EOF_PROMPT
-)"
+_MSB_AGENT_ENV_PROMPT="${_MSB_AGENT_ENV_PROMPT%$'\n'}"
 
 # Hosts the sandbox may reach when MSB_AGENT_NET=allowlist (the
 # default). Each secret's host is added automatically, agents add their
