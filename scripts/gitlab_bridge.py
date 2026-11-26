@@ -118,8 +118,11 @@ MAX_BODY = 20000
 MAX_TITLE = 255
 MAX_REASON = 200
 MAX_LIST = 30
-MAX_DESCRIPTION_SHOWN = 20000
-MAX_NOTE_SHOWN = 4000
+# Anything an agent posts must read back in full, or a resumed session loses
+# it: the shown limits leave room for the footer, the escaped quick-action
+# lines (at most one character per line) and an MR's links section.
+MAX_DESCRIPTION_SHOWN = 2 * MAX_BODY
+MAX_NOTE_SHOWN = 2 * MAX_BODY
 MAX_NOTES_SHOWN = 50
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 ATTACHMENT_DIR = "attachments"
