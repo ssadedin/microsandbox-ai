@@ -104,7 +104,7 @@ import urllib.parse
 from urllib.parse import unquote
 
 from gitlab_common import (
-    BridgeError, DEFAULT_CONFIG, analyse_branch, git, git_net_args,
+    BridgeError, DEFAULT_CONFIG, MAX_BODY, analyse_branch, git, git_net_args,
     read_head, scratch_repo,
 )
 import gitlab_repos
@@ -114,7 +114,6 @@ REQUEST_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\.req$")
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_PENDING = 20
-MAX_BODY = 20000
 MAX_TITLE = 255
 MAX_REASON = 200
 MAX_LIST = 30

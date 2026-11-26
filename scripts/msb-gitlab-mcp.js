@@ -30,9 +30,17 @@ const repoProp = {
   type: "string",
   description: "Repository path as listed by gitlab_status (e.g. libs/foo). Optional when only one repository is set up.",
 };
+// Keep in step with MAX_BODY in gitlab_common.py.
+const MAX_BODY = "20,000";
 const bodySchema = {
   type: "object",
-  properties: { body: { type: "string", description: "Comment text (Markdown). The host appends the AI-agent footer itself; do not add it." } },
+  properties: {
+    body: {
+      type: "string",
+      description: `Comment text (Markdown), at most ${MAX_BODY} characters; split longer text into several ` +
+        "comments. The host appends the AI-agent footer itself; do not add it.",
+    },
+  },
   required: ["body"],
 };
 const noArgs = { type: "object", properties: {} };
@@ -114,7 +122,7 @@ const TOOLS = [
       type: "object",
       properties: {
         title: { type: "string", description: "Merge request title (one line), used for every repository unless overridden." },
-        description: { type: "string", description: "What changed and why (Markdown). Optional." },
+        description: { type: "string", description: `What changed and why (Markdown), at most ${MAX_BODY} characters. Optional.` },
         rewrite: {
           type: "boolean",
           description: "Replace a branch this session already pushed with its rewritten commits (force push " +

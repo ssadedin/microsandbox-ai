@@ -37,7 +37,7 @@ import os
 import sys
 
 from gitlab_common import (
-    BridgeError, GitLab, Instance, STATE_DIR, ahead_of_origin, analyse_branch,
+    BridgeError, GitLab, Instance, MAX_BODY, STATE_DIR, ahead_of_origin, analyse_branch,
     audit_config, find_instance, git, git_net_args, load_config, parse_issue,
     parse_remote, project_config, read_head, read_ref, repo_config,
     resolve_relative_url,
@@ -708,6 +708,12 @@ def briefing(state):
         "the merge requests are simply listed as related. If the user asks you to restructure commits "
         "that were already submitted, rewrite them locally and call gitlab_submit_merge_requests again "
         "with rewrite set to true; the host force-pushes only over what this session pushed.",
+        "",
+        f"Keep each comment and merge request description to at most {MAX_BODY:,} characters; longer "
+        "text is refused. Split a longer write-up into several comments, each complete in itself. "
+        "Comments are the record of this work: if the session is interrupted, the next one picks "
+        "up from the ticket by reading them back, so put decisions, open questions and progress in "
+        "them rather than only in this conversation.",
         "",
         "In comments and merge request descriptions, never start a line with \"/\": GitLab would run it "
         "as a quick action, so the host escapes such lines (even in code blocks) and they show a stray "

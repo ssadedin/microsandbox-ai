@@ -44,6 +44,9 @@ GIT_PROTOCOL = "https"
 
 GITLINK_MODE = "160000"
 
+# Longest comment or description an agent may post (quoted in its briefing).
+MAX_BODY = 20000
+
 
 class BridgeError(Exception):
     """An error whose message is safe to show the agent."""
