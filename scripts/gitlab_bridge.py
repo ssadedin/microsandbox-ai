@@ -535,6 +535,13 @@ class Bridge:
             raise BridgeError("'body' must be non-empty text")
         return body + self.footer
 
+    def _described(self, description):
+        """An MR description with any footer the agent copied replaced by the footer."""
+        description = COPIED_FOOTER_RE.sub("", description or "")
+        if description.strip():
+            return description + self.footer
+        return self.footer.lstrip().removeprefix("---\n")
+
     def comment_issue(self, req):
         body = self._comment(req)
         self._spend_write()
@@ -645,7 +652,7 @@ class Bridge:
                         "POST", f"{self.gl.project_path(r['project'])}/merge_requests", body={
                             "source_branch": self.branch, "target_branch": r["default_branch"],
                             "title": cfg.get("title", title),
-                            "description": cfg.get("description", description)})
+                            "description": self._described(cfg.get("description", description))})
                     results[path] = f"opened {mr.get('web_url')}"
                 else:
                     results[path] = f"updated {mr.get('web_url')}"

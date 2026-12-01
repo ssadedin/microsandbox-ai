@@ -122,7 +122,8 @@ const TOOLS = [
       type: "object",
       properties: {
         title: { type: "string", description: "Merge request title (one line), used for every repository unless overridden." },
-        description: { type: "string", description: `What changed and why (Markdown), at most ${MAX_BODY} characters. Optional.` },
+        description: { type: "string", description: `What changed and why (Markdown), at most ${MAX_BODY} characters. Optional. ` +
+          "The host appends the AI-agent footer itself; do not add it." },
         rewrite: {
           type: "boolean",
           description: "Replace a branch this session already pushed with its rewritten commits (force push " +
