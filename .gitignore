@@ -1,0 +1,41 @@
+# Virtual environments & environment variables
+.venv/
+venv/
+
+# IntelliJ IDEA / JetBrains
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse / PyDev
+.metadata
+bin/
+tmp/
+*.tmp
+*.bak
+*.swp
+*~.nib
+local.properties
+.settings/
+.loadpath
+.recommenders
+.project
+.classpath
+.pydevproject
+.externalToolBuilders/
+*.launch
+.factorypath
+.buildpath
+.target
+.texlipse
+.springBeans
+.sts4-cache/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
