@@ -34,6 +34,7 @@ can neither read nor change it.
 import fnmatch
 import json
 import os
+import re
 import sys
 
 from gitlab_common import (
@@ -48,7 +49,7 @@ class UserAbort(BridgeError):
     """The user chose to abort at a prompt."""
 
 
-STATE_VERSION = 2
+STATE_VERSION = 3
 MAX_REPOS = 200
 MAX_DEPTH = 6
 
@@ -521,6 +522,36 @@ def decide_branch(requested, root_head, root_default, issue_iid, issue_title):
     return name
 
 
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$")
+
+
+def session_user(gl, username, git_name):
+    """Who the session is with, for the footer on everything the bridge posts.
+
+    In order: the GitLab username given explicitly (needed once the token
+    belongs to an agent account), the token's own user unless GitLab marks
+    it a bot (group, project and service account tokens), the host git
+    user.name. Returns {"name", "username"}; username is "" for git.
+    """
+    if username:
+        if not USERNAME_RE.match(username):
+            raise BridgeError(f"bad GitLab username {username!r}")
+        found = [u for u in gl.call("GET", "/users", {"username": username}) or []
+                 if (u.get("username") or "").lower() == username.lower()]
+        if not found:
+            raise BridgeError(f"no GitLab user {username!r} on {gl.inst.base}")
+        u = found[0]
+        return {"name": u.get("name") or u["username"], "username": u["username"]}
+    me = gl.me()
+    if not me.get("bot") and me.get("username"):
+        return {"name": me.get("name") or me["username"], "username": me["username"]}
+    if git_name.strip():
+        return {"name": git_name.strip(), "username": ""}
+    raise BridgeError(
+        "cannot tell who this session is with: the token belongs to a bot and git has no "
+        "user.name; set \"gitlab_username\" for the instance or pass --gitlab-username")
+
+
 def prepare(args):
     cfg = load_config(args.config)
     root_cfg = repo_config(cfg, args.repo, args.primary)
@@ -564,6 +595,7 @@ def prepare(args):
         if not PROJECT_RE.match(p):
             raise BridgeError(f"bad project path {p!r}")
 
+    user = session_user(gl, args.gitlab_username or inst.gitlab_username, args.session_name)
     issue = gl.call("GET", f"{gl.project_path(issue_project)}/issues/{iid}")
     root_default = gl.default_branch(project)
     branch = decide_branch(args.branch, read_head(args.git_dir), root_default,
@@ -577,13 +609,15 @@ def prepare(args):
         "version": STATE_VERSION, "config": os.path.abspath(args.config), "instance": inst_key,
         "issue": {"project": issue_project, "iid": iid, "ref": f"{issue_project}#{iid}"},
         "branch": branch, "root": os.path.realpath(args.repo), "repos": repos,
+        "session_user": user,
     }
     for r in repos:
         r["branch"] = branch
     save_state(args.state, state)
 
     say(f"GitLab {inst.base}: issue {issue_project}#{iid} ({issue.get('title', '')!r}); "
-        f"branch {branch}")
+        f"branch {branch}; posting as a session with {user['name']}"
+        + (f" (@{user['username']})" if user["username"] else ""))
     if not patterns and len(repos) > 1:
         say("note: no working_set configured for this repo; submodules that are detached are "
             "skipped (see README)")
@@ -807,6 +841,7 @@ class Session:
         self.branch = self.state["branch"]
         self.issue = self.state["issue"]
         self.repos = self.state["repos"]
+        self.user = self.state["session_user"]
 
     def ready(self):
         return [r for r in self.repos if r["status"] == "ready"]

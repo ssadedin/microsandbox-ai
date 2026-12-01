@@ -1422,6 +1422,12 @@ msb_agent_run() {
     #       It is created up front where needed and removed again if
     #       unused. Needs --gitlab-issue.
     #
+    #   --gitlab-username USERNAME
+    #       The GitLab user the session is with, named in the footer
+    #       of everything the agent posts (default: the instance's
+    #       gitlab_username, else the token's own user unless it is a
+    #       bot, else git user.name). Needs --gitlab-issue.
+    #
     #   --gitlab-skip-unprepared
     #       Without a terminal, skip repos that need a decision
     #       instead of aborting.
@@ -1442,7 +1448,7 @@ msb_agent_run() {
     local screenshot_window="${MSB_AGENT_SCREENSHOT_WINDOW:-${PI_MSB_SCREENSHOT_WINDOW:-}}"
     local screenshot_min_interval="${MSB_AGENT_SCREENSHOT_MIN_INTERVAL:-1}"
     local screenshot_max_size="${MSB_AGENT_SCREENSHOT_MAX_SIZE:-${PI_MSB_SCREENSHOT_MAX_SIZE:-1600}}"
-    local gitlab_issue="${MSB_AGENT_GITLAB_ISSUE:-}" gitlab_branch=""
+    local gitlab_issue="${MSB_AGENT_GITLAB_ISSUE:-}" gitlab_branch="" gitlab_username=""
     local gitlab_skip_unprepared="${MSB_AGENT_GITLAB_SKIP_UNPREPARED:-0}"
     local gitlab_state="" gitlab_pid=""
     local worktree_name="" worktree_from="" worktree_remove=""
@@ -1480,6 +1486,18 @@ msb_agent_run() {
                     return 1
                 fi
                 gitlab_branch="$2"
+                shift 2
+                ;;
+            --gitlab-username=*)
+                gitlab_username="${1#*=}"
+                shift
+                ;;
+            --gitlab-username)
+                if (( $# < 2 )); then
+                    echo "error: --gitlab-username needs a GitLab username" >&2
+                    return 1
+                fi
+                gitlab_username="$2"
                 shift 2
                 ;;
             --gitlab-skip-unprepared)
@@ -1785,7 +1803,9 @@ msb_agent_run() {
             --repo "$dir" --primary "$primary"
             --git-dir "$git_dir" --git-common "$git_common"
             --state "$gitlab_state"
+            --session-name "$git_user_name"
         )
+        [[ -n "$gitlab_username" ]] && gitlab_args+=( --gitlab-username "$gitlab_username" )
         [[ -n "$gitlab_branch" ]] && gitlab_args+=( --branch "$gitlab_branch" )
         [[ "$gitlab_skip_unprepared" == 1 ]] && gitlab_args+=( --skip-unprepared )
 
