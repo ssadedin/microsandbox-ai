@@ -132,11 +132,13 @@ UPLOAD_RE = re.compile(r"/uploads/([0-9a-f]{10,64})/([^\s()\"'<>\[\]]{1,255})")
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
                "gif": "image/gif", "webp": "image/webp"}
 
-FOOTER = "\n\n---\n_Posted by an AI coding agent working in a sandbox (msb-agent)._"
+FOOTER_TEXT = "Posted by an AI coding agent (msb-agent) in a session with "
 # The agent sees the footer on its earlier comments and sometimes copies it.
+# The older wording, without the session user, is still on past comments.
 COPIED_FOOTER_RE = re.compile(
-    r"(?:\s*(?:---|\*\*\*|___)?\s*[_*]*Posted by an AI coding agent working in a sandbox "
-    r"\(msb-agent\)\.?[_*]*)+\s*\Z")
+    r"(?:\s*(?:---|\*\*\*|___)?\s*[_*]*Posted by an AI coding agent (?:working in a sandbox "
+    r"\(msb-agent\)|\(msb-agent\) in a session with )[^\n]*)+\s*\Z")
+MAX_FOOTER_NAME = 100
 LINKS_START = "<!-- msb-agent:links:start -->"
 LINKS_END = "<!-- msb-agent:links:end -->"
 ISSUE_MARK = "<!-- msb-agent:merge-requests -->"
@@ -208,6 +210,20 @@ def sniff_image(data):
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp", "image/webp"
     return None
+
+
+def footer(user, base):
+    """The attribution appended to everything the bridge posts.
+
+    The session user's name comes from GitLab or git config, so it is kept to
+    one plain line: Markdown is escaped and "@" broken up, since a mention
+    would notify someone on every post. A GitLab user gets a profile link.
+    """
+    name = re.sub(r"\s+", " ", "".join(c for c in user["name"] if c.isprintable() or c.isspace()))
+    name = name.strip()[:MAX_FOOTER_NAME] or user["username"] or "unknown"
+    name = re.sub(r"([\\`*_{}\[\]()<>#!|~&])", r"\\\1", name).replace("@", "@\u200b")
+    who = f"[{name}]({base}/{user['username']})" if user["username"] else name
+    return f"\n\n---\n_{FOOTER_TEXT}{who}._"
 
 
 def one_line(text, limit):
@@ -294,6 +310,7 @@ class Bridge:
         self.gl = session.gl
         self.writes_left = max_writes
         self.dir_fd = None   # the request directory, set by serve()
+        self.footer = footer(session.user, session.inst.base)
 
     # -- helpers ---------------------------------------------------
 
@@ -516,7 +533,7 @@ class Bridge:
         body = COPIED_FOOTER_RE.sub("", self._markdown(req, "body"))
         if not body.strip():
             raise BridgeError("'body' must be non-empty text")
-        return body + FOOTER
+        return body + self.footer
 
     def comment_issue(self, req):
         body = self._comment(req)
@@ -679,7 +696,7 @@ class Bridge:
         lines = [ISSUE_MARK, f"Merge requests for branch `{self.branch}`:"]
         lines += [f"- {refs[r['path']]} ({r['path']}): {mrs[r['path']].get('title', '')}"
                   for r, _ in touched if r["path"] in refs]
-        body = neutralise("\n".join(lines)) + FOOTER
+        body = neutralise("\n".join(lines)) + self.footer
         try:
             path = self._issue_path()
             me = self.gl.me().get("id")
@@ -838,6 +855,10 @@ def main():
     p.add_argument("--git-common", required=True, help="absolute common git dir")
     p.add_argument("--config", default=DEFAULT_CONFIG)
     p.add_argument("--state", required=True, help="session state file to write")
+    p.add_argument("--session-name", default="", help="host git user.name, the last resort "
+                   "for naming the session user")
+    p.add_argument("--gitlab-username", default="", help="GitLab username of the session user "
+                   "(default: the instance's gitlab_username, else the token's user)")
     p.add_argument("--skip-unprepared", action="store_true",
                    help="without a terminal, skip repos that need a decision instead of aborting")
 

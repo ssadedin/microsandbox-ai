@@ -192,6 +192,8 @@ class Instance:
         self.host = (urllib.parse.urlparse(self.base).hostname or key).lower()
         self.ca_file = os.path.expanduser(inst["ca_file"]) if inst.get("ca_file") else None
         self.token = self._read_token(key, inst)
+        # The human the sessions are with; needed when the token is not theirs.
+        self.gitlab_username = inst.get("gitlab_username") or ""
 
     @staticmethod
     def _read_token(key, inst):

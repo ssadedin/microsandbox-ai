@@ -460,7 +460,8 @@ Instance, token and project mapping live on the host in
     "git.example.com": {
       "url": "https://git.example.com",
       "token_file": "~/.config/msb-agent/example.token",
-      "ca_file": "/path/to/ca-bundle.pem"
+      "ca_file": "/path/to/ca-bundle.pem",
+      "gitlab_username": "jdoe"
     }
   },
   "repos": {
@@ -480,6 +481,13 @@ Instance, token and project mapping live on the host in
   project involved, so use a group access token (Developer role) or a personal
   token. `url` defaults to `https://<instance name>`; `ca_file` is a
   complete CA bundle for internal or intercepted hosts (see above). Everything is assumed to live on one instance.
+- `gitlab_username` is the GitLab user the sessions are with. Every comment
+  the agent posts ends with a footer naming them as a profile link (no
+  @mention, so nobody is notified). Without it the token's own user is named,
+  unless GitLab marks it a bot (group, project and service account tokens);
+  then your git `user.name` is used, without a link. Set it whenever the token
+  is not your own, for example a token of an agent account.
+  `--gitlab-username` overrides it for one launch.
 - `repos` is optional. An entry is keyed either by **project path** (or a glob)
   or by **checkout path**:
   - A project key such as `group/app` or `group/*` matches the project the
