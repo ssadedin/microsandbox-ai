@@ -157,7 +157,8 @@ claude_msb_install() {
     _claude_msb_sync_config || return 1
 
     # Skip first-run onboarding, and trust /workspace (and the directory
-    # the agent starts in, which is deeper for a submodule) so the trust
+    # the agent starts in, which is deeper for a submodule or a launch
+    # from a sub-directory) so the trust
     # and bypass-permissions dialogs are not shown on every new sandbox.
     msb exec -q --user "$guest_user" --env "HOME=$guest_home" "$name" -- \
         node -e '
@@ -184,7 +185,7 @@ claude_msb_install() {
             settings.skipDangerousModePermissionPrompt = true;
             fs.mkdirSync(process.env.HOME + "/.claude", { recursive: true });
             fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
-        ' "$guest_dir"
+        ' "$guest_workdir"
 }
 
 # ----------------------------------------------------------------

@@ -35,7 +35,8 @@
 # Hooks communicate with the core via these (dynamically scoped)
 # variables of msb_agent_run: secret_args, secret_specs,
 # agent_env_args, agent_cmd, agent_args, extra_system_prompt,
-# name, dir, guest_user, guest_home, mcp_file, mcp_extra.
+# name, dir, guest_dir, guest_workdir, guest_user, guest_home, mcp_file,
+# mcp_extra.
 #
 # Entry scripts may set sandbox_prefix before calling msb_agent_run.
 # Sandboxes are named "<sandbox_prefix><project>", so agents with
@@ -715,11 +716,88 @@ _msb_agent_mount_file_entries() {
     done < "$file"
 }
 
+# ----------------------------------------------------------------
+# Sub-paths: a section in the mounts or groups file for a directory
+# inside a checkout, rather than the checkout itself, makes that
+# directory a sub-path. Launched in it (or below it), the agent gets a
+# sandbox of its own, and that section's relative sources and default
+# mount targets are relative to the sub-path. The sections of the
+# checkout and of any sub-paths above it apply as well, each relative to
+# its own directory. It frames the agent's work, it is not a boundary:
+# the whole checkout is still mounted.
+# ----------------------------------------------------------------
+
+# Print the sub-paths of checkout KEY (relative, no trailing /) that
+# the mounts or groups file has a section for, one per line.
+_msb_agent_subpaths() {
+    local key="$1" file line header
+
+    for file in "$_MSB_AGENT_MOUNTS_FILE" "$_MSB_AGENT_GROUPS_FILE"; do
+        [[ -r "$file" ]] || continue
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ "$line" == "["*"]" ]] || continue
+            header="$(_msb_agent_expand_path "${line:1:${#line}-2}" "$HOME")"
+            [[ -d "$header" ]] && header="$(cd "$header" && pwd -P)"
+            header="${header%/}"
+            [[ "$header" == "$key"/* ]] && printf '%s\n' "${header#"$key"/}"
+        done < "$file"
+    done | sort -u
+}
+
+# Print the deepest sub-path of checkout KEY that contains PREFIX (a
+# path relative to the checkout), if any.
+_msb_agent_find_subpath() {
+    local key="$1" prefix="${2%/}" sub best=""
+
+    [[ -n "$prefix" ]] || return 0
+    while IFS= read -r sub; do
+        if [[ "$prefix" == "$sub" || "$prefix" == "$sub"/* ]] && (( ${#sub} > ${#best} )); then
+            best="$sub"
+        fi
+    done < <(_msb_agent_subpaths "$key")
+    printf '%s' "$best"
+}
+
+# Print the sections that apply to sub-path SUB of checkout KEY, as
+# "RELATIVE-DIR|KEY-OF-SECTION" lines from the checkout down: "|KEY",
+# then one for each directory down to SUB.
+_msb_agent_sections() {
+    local key="$1" sub="$2" rel="" part
+    local -a parts=()
+
+    printf '|%s\n' "$key"
+    [[ -n "$sub" ]] || return 0
+    IFS=/ read -r -a parts <<< "$sub"
+    for part in "${parts[@]}"; do
+        rel="${rel:+$rel/}$part"
+        printf '%s|%s/%s\n' "$rel" "$key" "$rel"
+    done
+}
+
+# The sandbox name for sub-path SUB of the sandbox NAME. msb allows
+# [A-Za-z0-9._-], at most 128 bytes.
+_msb_agent_subpath_sandbox() {
+    local name="$1" sub="$2" out
+
+    sub="${sub//\//-}"
+    sub="$(printf '%s' "$sub" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')"
+    out="$name--$sub"
+    if (( ${#out} > 128 )); then
+        out="${out:0:116}-$(printf '%s' "$2" | cksum | cut -d' ' -f1)"
+        out="${out:0:128}"
+    fi
+    printf '%s' "$out"
+}
+
 # Parse one entry (from ORIGIN, for messages) and append
-# "SRC|TARGET|MODE|DEFAULTED" to extra_mounts. Returns 1 on a bad entry.
-# Usage: _msb_agent_add_extra_mount ENTRY BASE ORIGIN
+# "SRC|TARGET|MODE|DEFAULTED" to extra_mounts. A relative SRC is
+# relative to BASE, and the default target is TARGET_DIR/<name of SRC>.
+# Returns 1 on a bad entry.
+# Usage: _msb_agent_add_extra_mount ENTRY BASE ORIGIN TARGET_DIR
 _msb_agent_add_extra_mount() {
-    local entry="$1" base="$2" origin="$3"
+    local entry="$1" base="$2" origin="$3" target_dir="$4"
     local src target="" mode="" field real protected
     local -a fields
 
@@ -783,7 +861,7 @@ _msb_agent_add_extra_mount() {
     if [[ -n "$target" ]]; then
         extra_mounts+=( "$real|$target|${mode:-ro}|0" )
     else
-        extra_mounts+=( "$real|/workspace/$(basename "$real")|${mode:-ro}|1" )
+        extra_mounts+=( "$real|$target_dir/$(basename "$real")|${mode:-ro}|1" )
     fi
 }
 
@@ -795,17 +873,33 @@ _msb_agent_add_extra_mount() {
 # ----------------------------------------------------------------
 _msb_agent_extra_mounts() {
     local key="${primary:-$dir}" base entry spec seen target mode rel host_mp
-    local other_target src git_dir_x git_common_x exclude=""
+    local other_target src git_dir_x git_common_x exclude="" section srel skey tdir
     local -a collected=() env_entries=() mount_points=()
 
-    while IFS= read -r entry; do
-        [[ -n "$entry" ]] || continue
-        _msb_agent_add_extra_mount "$entry" "$key" "$_MSB_AGENT_MOUNTS_FILE" || return 1
-    done < <(_msb_agent_mount_file_entries "$_MSB_AGENT_MOUNTS_FILE" "$key")
+    # The checkout's section has its default targets in /workspace, as
+    # always; a sub-path's are in that sub-path.
+    while IFS= read -r section; do
+        srel="${section%%|*}"
+        skey="${section#*|}"
+        tdir=/workspace
+        [[ -n "$srel" ]] && tdir="$guest_dir/$srel"
+        while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            _msb_agent_add_extra_mount "$entry" "$skey" "$_MSB_AGENT_MOUNTS_FILE" "$tdir" || return 1
+        done < <(_msb_agent_mount_file_entries "$_MSB_AGENT_MOUNTS_FILE" "$skey")
+    done < <(_msb_agent_sections "$key" "$subpath")
 
+    # Entries for one launch are relative to the sub-path, if any (not
+    # to where it started, which would change the sandbox's mounts).
+    base="$key"
+    tdir=/workspace
+    if [[ -n "$subpath" ]]; then
+        base="$key/$subpath"
+        tdir="$guest_dir/$subpath"
+    fi
     read -r -d '' -a env_entries <<< "${MSB_AGENT_MOUNTS:-}" || true
     for entry in ${env_entries[@]+"${env_entries[@]}"}; do
-        _msb_agent_add_extra_mount "$entry" "$key" MSB_AGENT_MOUNTS || return 1
+        _msb_agent_add_extra_mount "$entry" "$base" MSB_AGENT_MOUNTS "$tdir" || return 1
     done
 
     for spec in ${extra_mounts[@]+"${extra_mounts[@]}"}; do
@@ -981,19 +1075,23 @@ _msb_agent_resolve_group() {
 
 # ----------------------------------------------------------------
 # Collect the GIDs of the extra groups for this launch into extra_gids.
-# Run after the checkout layout is known. Returns 1 on a bad entry.
+# Run after the checkout layout and sub-path are known. Returns 1 on a bad entry.
 # ----------------------------------------------------------------
 _msb_agent_extra_groups() {
-    local key="${primary:-$dir}" entry gid
+    local key="${primary:-$dir}" entry gid section
     local -a env_entries=()
 
     extra_gids=()
 
-    while IFS= read -r entry; do
-        [[ -n "$entry" ]] || continue
-        gid="$(_msb_agent_resolve_group "$entry" "$_MSB_AGENT_GROUPS_FILE")" || return 1
-        extra_gids+=( "$gid" )
-    done < <(_msb_agent_mount_file_entries "$_MSB_AGENT_GROUPS_FILE" "$key")
+    # The checkout's section, and those of the sub-path and the ones
+    # above it.
+    while IFS= read -r section; do
+        while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            gid="$(_msb_agent_resolve_group "$entry" "$_MSB_AGENT_GROUPS_FILE")" || return 1
+            extra_gids+=( "$gid" )
+        done < <(_msb_agent_mount_file_entries "$_MSB_AGENT_GROUPS_FILE" "${section#*|}")
+    done < <(_msb_agent_sections "$key" "$subpath")
 
     read -r -d '' -a env_entries <<< "${MSB_AGENT_GROUPS:-}" || true
     for entry in ${env_entries[@]+"${env_entries[@]}"}; do
@@ -1414,7 +1512,17 @@ _msb_agent_wt_remove() {
     _msb_agent_wt_git -C "$top" worktree remove "$wt" || return 1
     echo "Removed worktree $wt${branch:+ (branch $branch is kept)}"
 
-    if command -v msb >/dev/null 2>&1 && msb inspect "$sandbox" >/dev/null 2>&1; then
+    command -v msb >/dev/null 2>&1 || return 0
+
+    # The worktree's own sandbox, and those of its sub-paths.
+    local sub
+    local -a sandboxes=( "$sandbox" )
+    while IFS= read -r sub; do
+        sandboxes+=( "$(_msb_agent_subpath_sandbox "$sandbox" "$sub")" )
+    done < <(_msb_agent_subpaths "$top")
+
+    for sandbox in "${sandboxes[@]}"; do
+        msb inspect "$sandbox" >/dev/null 2>&1 || continue
         answer=""
         if [[ -t 0 ]]; then
             read -r -p "Also remove its sandbox $sandbox (installed packages are lost)? [y/N] " answer \
@@ -1425,7 +1533,7 @@ _msb_agent_wt_remove() {
         else
             echo "Sandbox $sandbox is kept; remove it with: msb rm $sandbox"
         fi
-    fi
+    done
 }
 
 # The sandbox name for worktree NAME of the checkout TOP.
@@ -1463,6 +1571,10 @@ msb_agent_run() {
     # submodule, whose git data lives in the superproject) where its git
     # directory is mounted; see "Submodule layout" below.
     local guest_dir="/workspace" guest_gitdir=""
+    # Where the launch started, relative to the checkout (git's prefix),
+    # the sub-path containing it (see _msb_agent_subpaths), if any, and
+    # the guest directory the agent starts in.
+    local launch_prefix="" subpath="" guest_workdir=""
     # Read-only host directories to mount (see msb_agent_add_ro_mount) and
     # a label describing them; mounts can only be set when a sandbox is
     # created.
@@ -1633,12 +1745,22 @@ msb_agent_run() {
     fi
 
     if [[ -n "$worktree_name" ]]; then
-        local wt_top
+        local wt_top wt_prefix
         _msb_agent_wt_valid_name "$worktree_name" || return 1
         wt_top="$(_msb_agent_wt_primary)" || return 1
+        wt_prefix="$(git rev-parse --show-prefix 2>/dev/null)" || wt_prefix=""
         _msb_agent_wt_create "$wt_top" "$worktree_name" \
             "${gitlab_branch:-$worktree_name}" "$worktree_from" || return 1
         cd "$wt_top/.worktrees/$worktree_name" || return 1
+
+        # Start in the same directory of the new worktree, if it has it.
+        if [[ -n "$wt_prefix" ]]; then
+            if [[ -d "$wt_prefix" ]]; then
+                cd "$wt_prefix" || return 1
+            else
+                echo "warning: the worktree has no $wt_prefix; starting at its top" >&2
+            fi
+        fi
     fi
 
     if (( screenshots )); then
@@ -1678,6 +1800,8 @@ msb_agent_run() {
 
     if dir="$(git rev-parse --show-toplevel 2>/dev/null)"; then
         dir="$(cd "$dir" && pwd -P)"
+        launch_prefix="$(git rev-parse --show-prefix 2>/dev/null)" || launch_prefix=""
+        launch_prefix="${launch_prefix%/}"
     else
         dir="$(pwd -P)"
     fi
@@ -1834,6 +1958,20 @@ msb_agent_run() {
                 echo "           under /workspace; working in $guest_dir"
             fi
         fi
+    fi
+
+    # ------------------------------------------------------------
+    # Start the agent where the launch started, and give a sub-path
+    # (see _msb_agent_subpaths) its own sandbox. A linked worktree uses
+    # its main checkout's sub-paths.
+    # ------------------------------------------------------------
+
+    guest_workdir="$guest_dir${launch_prefix:+/$launch_prefix}"
+
+    subpath="$(_msb_agent_find_subpath "${primary:-$dir}" "$launch_prefix")"
+    if [[ -n "$subpath" ]]; then
+        name="$(_msb_agent_subpath_sandbox "$name" "$subpath")"
+        echo "Sub-path: $subpath (sandbox $name)"
     fi
 
     # ------------------------------------------------------------
@@ -2607,6 +2745,12 @@ msb_agent_run() {
         extra_system_prompt+=$'\n\n'"The project you were started in is a git submodule, and you are working in $guest_dir. Only this submodule's working tree and its own git data are present under /workspace; the rest of the superproject is deliberately not available, so keep your changes within this directory."
     fi
 
+    if [[ -n "$subpath" ]]; then
+        extra_system_prompt+=$'\n\n'"You are working on one part of the repository: $guest_dir/$subpath. Treat it as your project: its own AGENTS.md, CLAUDE.md, README and other docs take precedence over those of the repository as a whole. The whole repository is still mounted at $guest_dir and git works as usual (commits belong to the repository); change files outside $subpath when the task needs it, but keep your focus there."
+    elif [[ -n "$launch_prefix" ]]; then
+        extra_system_prompt+=$'\n\n'"You were started in $guest_workdir, a sub-directory of the repository at $guest_dir: that is likely the part of the project the user is working on."
+    fi
+
     if (( ${#wt_overlays[@]} > 0 )); then
         extra_system_prompt+=$'\n\n'"These submodules are read-only copies from the user's main checkout, there for reference and not to be changed: $(printf '%s\n' "${wt_overlays[@]#*|}" | paste -sd, - | sed 's/,/, /g'). You can read them but not change them, and git does not work inside them (their git data is not in the sandbox), so git submodule commands fail for them; git in the rest of the checkout ignores them."
     fi
@@ -2663,7 +2807,7 @@ msb_agent_run() {
         --env "GIT_COMMITTER_NAME=$git_user_name" \
         --env "GIT_COMMITTER_EMAIL=$git_user_email" \
         "${agent_env_args[@]}" \
-        --workdir "$guest_dir" \
+        --workdir "$guest_workdir" \
         "$name" \
         -- bash -lc 'cmd="$1"; shift; exec "$cmd" "$@"' "$tool" "$agent_cmd" "${agent_args[@]}" \
     || rc=$?

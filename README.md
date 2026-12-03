@@ -228,7 +228,9 @@ Each line is `SRC[:TARGET][:ro|rw]` (`#` starts a comment line). The target
 defaults to `/workspace/<name of SRC>` and the mode to `ro`, so writing is
 always opted in. A relative `SRC` is relative to the section's checkout. A
 linked worktree uses its main checkout's section. `MSB_AGENT_MOUNTS`
-(whitespace separated, same syntax) adds entries for one launch.
+(whitespace separated, same syntax) adds entries for one launch. A section
+can also be for a sub-directory of the checkout; see
+[Working on part of a repository](#working-on-part-of-a-repository).
 
 - **The list lives on the host only.** The file is never mounted, so nothing
   in the sandbox can read or change it. Entries that are or contain your home
@@ -274,6 +276,46 @@ agent gets no more access than the project needs. `MSB_AGENT_GROUPS`
 (whitespace separated) adds groups for one launch. Membership is updated on
 every launch, so changing the list does not need a new sandbox; groups removed
 from the list are removed from the sandbox user too.
+
+## Working on part of a repository
+
+The agent starts in the directory you launched from: launched in
+`~/src/app/analysis`, it starts in `/workspace/analysis`, with the whole
+repository still mounted at `/workspace`, and is told that is likely the part
+you are working on.
+
+To make a directory a sub-path the agent treats as its project, give it a
+section of its own in `~/.config/msb-agent/mounts` or
+`~/.config/msb-agent/groups` (an empty section will do):
+
+```
+[~/src/app]
+~/data/reference-genomes
+
+[~/src/app/analysis]
+# read-only at /workspace/analysis/cohort
+~/data/cohort
+# read-write at /workspace/analysis/results, relative to the sub-path
+../../results:rw
+```
+
+Launched in a sub-path, or anywhere below it:
+
+- **The sub-path gets a sandbox of its own** (`<sandbox>--analysis`), so its
+  mounts are fixed separately from the rest of the repository. Launching
+  anywhere else in the repository uses the repository's sandbox as before.
+- **Relative sources and default targets in a sub-path's section are relative
+  to the sub-path**, and so are `MSB_AGENT_MOUNTS` entries. The repository's
+  section applies too (its targets stay in `/workspace`), as do the sections
+  of any sub-paths above it; groups from all of them are added.
+- **The agent is told to treat the sub-path as its project**: its own
+  `AGENTS.md`, `CLAUDE.md` and docs come first. It is a frame for the work, not
+  a boundary: the whole repository is mounted, git and commits work as usual,
+  and the agent may change files elsewhere when the task needs it.
+- With `--worktree`, the agent starts in the same directory of the new
+  worktree, and the worktree's sub-paths get their own sandboxes too
+  (`<sandbox>-wt-<name>--analysis`); `--worktree-remove` offers to remove them.
+- Setup scripts are the repository's, run from its top.
 
 ## Setup scripts
 
