@@ -924,6 +924,95 @@ _msb_agent_extra_mounts() {
 }
 
 # ----------------------------------------------------------------
+# Host groups the sandbox user also joins, beyond the primary group
+# (id -g). Mounted files can show a group other than the primary one
+# (the real group on a network drive, or the primary group a sandbox
+# was created with), and only members get group access to them. Only
+# the listed groups are added, not all of the user's, so the agent gets
+# no more access than the project needs.
+#
+# Entries are group names or numeric GIDs, one per line, in the
+# project's section of the host-only file below (same layout as the
+# mounts file), plus MSB_AGENT_GROUPS (whitespace separated):
+#
+#   [/path/to/main/checkout]
+#   projectgroup
+#   35841
+# ----------------------------------------------------------------
+
+_MSB_AGENT_GROUPS_FILE="$_MSB_AGENT_CONFIG_DIR/groups"
+
+# Print the GID of group ENTRY (a name or GID) if the host user is a
+# member, else report it (from ORIGIN) and return 1.
+# Usage: _msb_agent_resolve_group ENTRY ORIGIN
+_msb_agent_resolve_group() {
+    local entry="$1" origin="$2" gid="" g
+    local -a gids names
+
+    read -r -a gids <<< "$(id -G)"
+
+    if [[ "$entry" =~ ^[0-9]+$ ]]; then
+        gid="$entry"
+    elif command -v getent >/dev/null 2>&1; then
+        gid="$(getent group "$entry" | cut -d: -f3)"
+    else
+        # macOS has no getent; id -Gn lists names in id -G's order.
+        read -r -a names <<< "$(id -Gn)"
+        if (( ${#names[@]} == ${#gids[@]} )); then
+            for g in "${!names[@]}"; do
+                [[ "${names[g]}" == "$entry" ]] && gid="${gids[g]}"
+            done
+        fi
+    fi
+
+    if [[ -z "$gid" ]]; then
+        echo "error: $origin: no group '$entry' on this host" >&2
+        return 1
+    fi
+    for g in "${gids[@]}"; do
+        if [[ "$g" == "$gid" ]]; then
+            printf '%s\n' "$gid"
+            return 0
+        fi
+    done
+    echo "error: $origin: you are not a member of group '$entry' ($gid) on this host" >&2
+    return 1
+}
+
+# ----------------------------------------------------------------
+# Collect the GIDs of the extra groups for this launch into extra_gids.
+# Run after the checkout layout is known. Returns 1 on a bad entry.
+# ----------------------------------------------------------------
+_msb_agent_extra_groups() {
+    local key="${primary:-$dir}" entry gid
+    local -a env_entries=()
+
+    extra_gids=()
+
+    while IFS= read -r entry; do
+        [[ -n "$entry" ]] || continue
+        gid="$(_msb_agent_resolve_group "$entry" "$_MSB_AGENT_GROUPS_FILE")" || return 1
+        extra_gids+=( "$gid" )
+    done < <(_msb_agent_mount_file_entries "$_MSB_AGENT_GROUPS_FILE" "$key")
+
+    read -r -d '' -a env_entries <<< "${MSB_AGENT_GROUPS:-}" || true
+    for entry in ${env_entries[@]+"${env_entries[@]}"}; do
+        gid="$(_msb_agent_resolve_group "$entry" MSB_AGENT_GROUPS)" || return 1
+        extra_gids+=( "$gid" )
+    done
+
+    # The primary group needs no entry; drop it and duplicates.
+    if (( ${#extra_gids[@]} > 0 )); then
+        read -r -a extra_gids <<< "$(
+            printf '%s\n' "${extra_gids[@]}" | sort -nu | { grep -vxF "$host_gid" || true; } | paste -sd' ' -
+        )"
+    fi
+    if (( ${#extra_gids[@]} > 0 )); then
+        echo "Extra groups: ${extra_gids[*]}"
+    fi
+}
+
+# ----------------------------------------------------------------
 # Run the user's setup scripts in the sandbox: the personal one on the
 # host, then the project's (committed, so a fresh clone gets it too):
 #
@@ -1382,6 +1471,8 @@ msb_agent_run() {
     # Extra host directories (see _msb_agent_extra_mounts), likewise
     # recorded in a label.
     local -a extra_mounts=() extra_mount_args=()
+    # Extra host groups for the sandbox user (see _msb_agent_extra_groups).
+    local -a extra_gids=()
     local extra_label=none
     # Submodules of a .worktrees worktree mounted read-only from the
     # main checkout ("SRC|PATH", see _msb_agent_wt_prepare_submodules),
@@ -1824,6 +1915,7 @@ msb_agent_run() {
     fi
 
     _msb_agent_extra_mounts || return 1
+    _msb_agent_extra_groups || return 1
 
     local xspec xsrc xtarget xmode xopts
     for xspec in ${extra_mounts[@]+"${extra_mounts[@]}"}; do
@@ -2220,6 +2312,55 @@ msb_agent_run() {
         msb-agent-fix-group \
         "$guest_user" \
         "$host_gid" \
+    || return 1
+
+    # ------------------------------------------------------------
+    # Add the user to the extra groups. Group membership is not fixed
+    # when the sandbox is created, so this follows the list each launch.
+    # The groups added are recorded in the sandbox, so ones dropped from
+    # the list are removed again, but not ones the user was in already
+    # (such as docker, from msb-docker).
+    # ------------------------------------------------------------
+
+    msb exec -q "$name" -- \
+        bash -c '
+            set -euo pipefail
+
+            user="$1"
+            shift
+            state=/etc/msb-agent/groups
+            want=" $* "
+            keep=()
+
+            mkdir -p "$(dirname "$state")"
+
+            if [[ -r "$state" ]]; then
+                while read -r gid; do
+                    [[ -n "$gid" ]] || continue
+                    if [[ "$want" == *" $gid "* ]]; then
+                        keep+=( "$gid" )
+                    elif group="$(getent group "$gid" | cut -d: -f1)" && [[ -n "$group" ]]; then
+                        gpasswd -d "$user" "$group" >/dev/null 2>&1 || true
+                    fi
+                done < "$state"
+            fi
+
+            for gid in "$@"; do
+                if ! getent group "$gid" >/dev/null; then
+                    groupadd --gid "$gid" "agent-host-$gid"
+                fi
+                group="$(getent group "$gid" | cut -d: -f1)"
+                if ! id -G "$user" | tr " " "\n" | grep -qxF "$gid"; then
+                    usermod -aG "$group" "$user"
+                    keep+=( "$gid" )
+                fi
+            done
+
+            printf "%s\n" ${keep[@]+"${keep[@]}"} | sort -nu > "$state"
+        ' \
+        msb-agent-groups \
+        "$guest_user" \
+        ${extra_gids[@]+"${extra_gids[@]}"} \
     || return 1
 
     # ------------------------------------------------------------

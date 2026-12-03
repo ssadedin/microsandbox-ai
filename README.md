@@ -253,6 +253,28 @@ linked worktree uses its main checkout's section. `MSB_AGENT_MOUNTS`
   `--gitlab-issue` only covers the project and its submodules, not mounted
   repositories.
 
+## Extra groups
+
+The sandbox user has your uid and your primary group (`id -g`) only. Files
+that only a project group can read, which is common on shared HPC storage,
+stay unreadable when mounted files show that group. This can be the real
+group on a network drive, or the primary group from when the sandbox was
+created. List the groups the agent needs in your project's section of
+`~/.config/msb-agent/groups` on the host (same layout as the mounts file):
+
+```
+[~/src/app]
+projectgroup
+35841
+```
+
+Each line is a group name or GID that you are a member of on the host; others
+are refused. Only the listed groups are added, not all of yours, so the
+agent gets no more access than the project needs. `MSB_AGENT_GROUPS`
+(whitespace separated) adds groups for one launch. Membership is updated on
+every launch, so changing the list does not need a new sandbox; groups removed
+from the list are removed from the sandbox user too.
+
 ## Setup scripts
 
 A sandbox starts from a stock image, and anything installed in it is lost
