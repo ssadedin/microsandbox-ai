@@ -92,14 +92,19 @@ ID.err (error text). All file access is relative to a directory handle and refus
 since the directory is writable by the sandbox.
 """
 
+import time
+
+_STARTED = time.monotonic()  # before the other imports, to time them
+
 import argparse
+import faulthandler
 import json
 import os
 import re
 import secrets
+import signal
 import stat
 import sys
-import time
 import urllib.parse
 from urllib.parse import unquote
 
@@ -778,11 +783,44 @@ def parent_alive(pid):
         return True
 
 
+def startup_log(msg):
+    """A timestamped startup step, so a slow or failed start shows where it got to."""
+    print(f"{time.strftime('%H:%M:%S')} +{time.monotonic() - _STARTED:.2f}s {msg}",
+          file=sys.stderr, flush=True)
+
+
+# The launcher gives up if Ready: is not printed within 20 seconds; dump the
+# stacks before that so a hang shows where it is stuck.
+STARTUP_STACK_DUMP_AFTER = 12
+
+
+def start_diagnostics():
+    """Log fatal signals and crashes, and stacks if start-up hangs or on SIGUSR1."""
+    faulthandler.enable(file=sys.stderr)
+    faulthandler.dump_traceback_later(STARTUP_STACK_DUMP_AFTER, file=sys.stderr)
+    faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+
+    def on_signal(signum, _frame):
+        print(f"{time.strftime('%H:%M:%S')} exiting on signal "
+              f"{signal.Signals(signum).name}", file=sys.stderr, flush=True)
+        sys.exit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        # A background job may have been started with SIGINT ignored (Ctrl-C
+        # at the agent must not stop it); keep what was ignored ignored.
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, on_signal)
+    startup_log(f"bridge started: pid {os.getpid()}, parent {os.getppid()}, "
+                f"python {sys.version.split()[0]} ({sys.executable})")
+
+
 def serve(bridge, req_dir, poll, parent_pid, min_write_interval):
+    startup_log(f"opening request directory {req_dir}")
     os.makedirs(req_dir, exist_ok=True)
     dir_fd = os.open(req_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     bridge.dir_fd = dir_fd
     last_write = 0.0
+    faulthandler.cancel_dump_traceback_later()
     print(f"Ready: issue {bridge.s.issue['ref']}, branch {bridge.branch}, "
           f"{len(bridge.s.ready())} repo(s) on {bridge.s.inst.base}", flush=True)
 
@@ -820,6 +858,8 @@ def serve(bridge, req_dir, poll, parent_pid, min_write_interval):
             except Exception as e:  # never let one request stop the service
                 print(f"{op}: internal error: {type(e).__name__}", file=sys.stderr, flush=True)
                 reply(dir_fd, name, ".err", f"internal error ({type(e).__name__})")
+    print(f"{time.strftime('%H:%M:%S')} parent process {parent_pid} is gone; exiting",
+          file=sys.stderr, flush=True)
     return 0
 
 
@@ -860,11 +900,20 @@ def main():
             return 0
         if args.cmd == "finish":
             return gitlab_repos.finish(args.state)
-        bridge = Bridge(Session(args.state), args.max_writes)
+        start_diagnostics()
+        startup_log(f"loading session state {args.state}")
+        session = Session(args.state)
+        startup_log(f"session loaded: instance {session.inst.base}, "
+                    f"{len(session.ready())} ready repo(s)")
+        bridge = Bridge(session, args.max_writes)
         return serve(bridge, args.dir, args.poll, args.parent_pid, args.min_write_interval)
     except BridgeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except Exception:
+        if args.cmd == "serve":
+            startup_log("failed with an unexpected error:")
+        raise
 
 
 if __name__ == "__main__":

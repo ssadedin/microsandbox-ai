@@ -2710,6 +2710,11 @@ msb_agent_run() {
 
         echo "Starting GitLab bridge for issue $gitlab_issue"
 
+        # Keep the previous session's log: a failed start is often
+        # followed by a retry that would overwrite it.
+        [[ -f "$gl_log" ]] && mv -f "$gl_log" "$gl_log.1"
+
+        local gl_started=$SECONDS
         python3 "$_MSB_AGENT_LIB_DIR/gitlab_bridge.py" serve \
             --state "$gitlab_state" \
             --dir "$gl_dir/gitlab-requests" \
@@ -2717,16 +2722,17 @@ msb_agent_run() {
             > "$gl_log" 2>&1 &
         gitlab_pid=$!
 
-        local i
+        local i gl_ready=0
         for (( i = 0; i < 100; i++ )); do
-            grep -q '^Ready:' "$gl_log" 2>/dev/null && break
+            grep -q '^Ready:' "$gl_log" 2>/dev/null && { gl_ready=1; break; }
             kill -0 "$gitlab_pid" 2>/dev/null || break
             sleep 0.2
         done
 
-        if ! grep -q '^Ready:' "$gl_log" 2>/dev/null; then
-            echo "error: GitLab bridge failed to start; see $gl_log" >&2
-            sed 's/^/       /' "$gl_log" >&2
+        if (( ! gl_ready )); then
+            _msb_agent_gitlab_start_failed "$gitlab_pid" "$gl_log" \
+                "$(( SECONDS - gl_started ))"
+            gitlab_pid=""
             [[ -n "$screenshot_pid" ]] && kill "$screenshot_pid" 2>/dev/null
             return 1
         fi
@@ -2818,6 +2824,51 @@ msb_agent_run() {
     fi
 
     return "$rc"
+}
+
+# ----------------------------------------------------------------
+# Report why the GitLab bridge (PID, logging to LOG) did not become
+# ready within ELAPSED seconds: whether it exited (and how) or is still
+# running (and what it is doing), with its log. Stops it if running.
+# ----------------------------------------------------------------
+_msb_agent_gitlab_start_failed() {
+    local pid="$1" log="$2" elapsed="$3" rc sig
+
+    {
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "error: GitLab bridge not ready after ${elapsed}s (still running); see $log"
+            echo "       process state:"
+            ps -o pid,ppid,stat,etime,time,rss,wchan:32,args -p "$pid" 2>&1 \
+                | sed 's/^/         /'
+            # Ask it for its stacks (into the log) before stopping it.
+            kill -USR1 "$pid" 2>/dev/null
+            sleep 0.5
+            kill "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+        else
+            wait "$pid" 2>/dev/null
+            rc=$?
+            if (( rc > 128 )); then
+                sig="$(kill -l "$(( rc - 128 ))" 2>/dev/null)"
+                echo "error: GitLab bridge was killed by signal ${sig:-$(( rc - 128 ))}" \
+                     "after ${elapsed}s, before it was ready; see $log"
+                if [[ "$sig" == KILL ]]; then
+                    echo "       (SIGKILL is often the kernel's OOM killer or a login-node"
+                    echo "        resource limiter: check dmesg or journalctl -k)"
+                fi
+            else
+                echo "error: GitLab bridge exited with status $rc after ${elapsed}s," \
+                     "before it was ready; see $log"
+            fi
+        fi
+
+        if [[ -s "$log" ]]; then
+            echo "       log:"
+            sed 's/^/         /' "$log"
+        else
+            echo "       (the log is empty)"
+        fi
+    } >&2
 }
 
 # ----------------------------------------------------------------
