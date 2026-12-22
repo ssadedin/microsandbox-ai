@@ -33,6 +33,10 @@ pi_msb_credentials() {
 
     local credential
 
+    # Pi refreshes every provider's model catalog from pi.dev, not from
+    # the provider itself (also its version check).
+    msb_agent_allow_host pi.dev
+
     # Host Pi is optional: it is only used to resolve OpenRouter/OpenAI/
     # Anthropic credentials. Bedrock tokens are minted independently.
     local host_pi=0
